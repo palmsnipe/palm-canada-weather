@@ -4,7 +4,7 @@ include app.mk
 
 ROOT := $(CURDIR)
 PROJECTS_DIR := $(abspath $(ROOT)/..)
-TOOLCHAIN_ROOT ?= $(PROJECTS_DIR)/palm-toolchain
+TOOLCHAIN_ROOT ?= $(if $(PALM_TOOLCHAIN_ROOT),$(PALM_TOOLCHAIN_ROOT),$(PROJECTS_DIR)/palm-toolchain)
 PALM_TLS_ROOT ?= $(PROJECTS_DIR)/palm-tls
 PREFIX := $(if $(PALM_TOOLCHAIN_PREFIX),$(PALM_TOOLCHAIN_PREFIX),$(TOOLCHAIN_ROOT)/.toolchain/prefix)
 SDK := $(PREFIX)/palmdev/sdk/include
@@ -26,6 +26,7 @@ SIZE := $(PREFIX)/bin/m68k-none-elf-size
 PILRC := $(PREFIX)/bin/pilrc
 BUILD_PRC := $(PREFIX)/bin/build-prc
 HOST_CC ?= cc
+MAGICK ?= $(shell command -v magick 2>/dev/null || command -v convert 2>/dev/null || printf magick)
 PROFILE ?= debug
 BUILD_DIR := $(ROOT)/build/$(PROFILE)
 ELF := $(BUILD_DIR)/code0001.68k.elf
@@ -73,8 +74,8 @@ prerequisites:
 	@test -f "$(HTTP_COMPONENT)/src/http.c" || { echo "PalmTLS HTTP component not found at $(HTTP_COMPONENT)." >&2; exit 1; }
 	@command -v node >/dev/null || { echo "Node.js is required." >&2; exit 1; }
 	@command -v python3 >/dev/null || { echo "Python 3 is required." >&2; exit 1; }
-	@python3 -c 'import PIL' >/dev/null 2>&1 || { echo "Pillow is required; run brew bundle." >&2; exit 1; }
-	@command -v magick >/dev/null || { echo "ImageMagick is required." >&2; exit 1; }
+	@python3 -c 'import PIL' >/dev/null 2>&1 || { echo "Pillow is required; see the repository README." >&2; exit 1; }
+	@command -v $(MAGICK) >/dev/null || { echo "ImageMagick is required." >&2; exit 1; }
 
 dependencies: prerequisites
 	@$(MAKE) -C $(PALM_TLS_ROOT) bootstrap
@@ -113,11 +114,11 @@ $(CODE): $(ELF)
 	$(OBJCOPY) -O binary $< $@ -j .vec -j .relocations -j .text
 
 $(BUILD_DIR)/icon-mono.bmp: resources/icon.svg | $(BUILD_DIR)
-	magick $< -transparent '#ff00ff' -background white -alpha remove \
+	$(MAGICK) $< -transparent '#ff00ff' -background white -alpha remove \
 		-colorspace gray -threshold 55% -type bilevel -compress none BMP3:$@
 
 $(BUILD_DIR)/icon-color.bmp: resources/icon.svg | $(BUILD_DIR)
-	magick $< -background '#ff00ff' -alpha remove -colors 256 \
+	$(MAGICK) $< -background '#ff00ff' -alpha remove -colors 256 \
 		-compress none BMP3:$@
 
 $(WEATHER_STAMP): tools/generate_weather_icons.py $(WEATHER_GIFS) \

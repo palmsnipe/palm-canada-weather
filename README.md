@@ -21,9 +21,10 @@ high-density Palm OS 5 devices with a dynamic input area.
 
 ## Requirements
 
-- macOS with Xcode Command Line Tools
-- Homebrew
-- Python 3
+- macOS with Xcode Command Line Tools and Homebrew, or Linux with ordinary
+  build tools
+- Python 3 with Pillow
+- ImageMagick with SVG support
 - sibling `palm-toolchain` and `palm-tls` repositories
 
 The expected layout is:
@@ -47,6 +48,13 @@ Install this repository's small set of host tools:
 
 ```sh
 brew bundle
+```
+
+On Ubuntu 24.04, install the equivalent application-specific packages:
+
+```sh
+sudo apt-get install -y \
+  imagemagick librsvg2-bin nodejs python3 python3-pil
 ```
 
 Build the default debug application, PalmTLS Modern dependency, and run all
