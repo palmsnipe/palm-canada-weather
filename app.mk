@@ -1,0 +1,7 @@
+APP_NAME := CanWeather
+APP_ID := CanWeather
+APP_CREATOR := CanW
+APP_TYPE := appl
+APP_VERSION := 0.2.0
+MIN_OS_MAJOR := 3
+MIN_OS_MINOR := 5

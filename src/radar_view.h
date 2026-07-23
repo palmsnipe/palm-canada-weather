@@ -1,0 +1,17 @@
+#ifndef CANWEATHER_RADAR_VIEW_H
+#define CANWEATHER_RADAR_VIEW_H
+
+#include <PalmOS.h>
+#include "radar_image.h"
+
+void CanWeatherDrawRadar(const RectangleType *boundsP,
+                         const Char *cityP, CanWeatherRadarImage *baseMapP,
+                         CanWeatherRadarImage *imageP,
+                         UInt32 frameTime, Int32 localOffsetSeconds,
+                         Boolean localOffsetKnown, Boolean loading);
+Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
+    CanWeatherRadarImage *previousP, CanWeatherRadarImage *imageP,
+    UInt32 frameTime, Int32 localOffsetSeconds,
+    Boolean localOffsetKnown);
+
+#endif

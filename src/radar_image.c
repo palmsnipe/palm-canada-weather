@@ -1,0 +1,645 @@
+#include <PalmOS.h>
+
+#include "radar_image.h"
+#include "third_party/puff/puff.h"
+
+#define RADAR_PALETTE_SIZE 16
+#define RADAR_STRIP_HEIGHT 32
+#define RADAR_MAX_STRIPS 16
+#define RADAR_INFLATE_SEGMENT_SIZE 32760UL
+#define RADAR_MAX_INFLATE_SEGMENTS 8
+#define RADAR_COLOR_CACHE_SIZE 256
+
+struct CanWeatherRadarImage {
+    UInt8 *strips[RADAR_MAX_STRIPS];
+    UInt16 stripRowBytes[RADAR_MAX_STRIPS];
+    UInt8 paletteIndexes[RADAR_PALETTE_SIZE];
+    UInt16 stripCount;
+    UInt16 width;
+    UInt16 height;
+    UInt16 drawScale;
+    Boolean transparent;
+};
+
+typedef struct PngDecodeContext {
+    CanWeatherRadarImage *imageP;
+    UInt8 *filteredP;
+    UInt8 *currentP;
+    UInt8 *previousP;
+    UInt32 rowSize;
+    UInt32 rowUsed;
+    UInt16 width;
+    UInt16 height;
+    UInt16 row;
+    UInt16 bytesPerPixel;
+    UInt32 *colorKeysP;
+    UInt8 *colorValuesP;
+    Boolean failed;
+} PngDecodeContext;
+
+enum {
+    radarDecodePrepare = 0,
+    radarDecodeInflate,
+    radarDecodeRows
+};
+
+struct CanWeatherRadarDecodeJob {
+    PngDecodeContext context;
+    const UInt8 *dataP;
+    UInt32 length;
+    UInt16 drawScale;
+    UInt16 state;
+    UInt8 *compressedP;
+    UInt8 *inflatedP;
+    UInt8 *inflatedSegments[RADAR_MAX_INFLATE_SEGMENTS];
+    UInt8 *filteredRowP;
+    UInt8 *decodedRows[2];
+    UInt32 compressedLength;
+    UInt32 expectedInflatedLength;
+    UInt16 inflateSegmentCount;
+    Boolean ownsCompressed;
+    Boolean segmentedInflate;
+};
+
+static const UInt8 kRadarColors[RADAR_PALETTE_SIZE][3] = {
+    {255, 255, 255}, {220, 235, 255}, {150, 210, 255}, {0, 153, 255},
+    {0, 75, 215}, {0, 150, 0}, {0, 215, 0}, {150, 225, 0},
+    {255, 255, 0}, {255, 190, 0}, {255, 105, 0}, {225, 0, 0},
+    {145, 0, 0}, {205, 0, 205}, {145, 145, 145}, {0, 0, 0}
+};
+
+static UInt32 ReadBigEndian32(const UInt8 *dataP)
+{
+    return ((UInt32)dataP[0] << 24) | ((UInt32)dataP[1] << 16) |
+        ((UInt32)dataP[2] << 8) | dataP[3];
+}
+
+static UInt8 Paeth(UInt8 left, UInt8 above, UInt8 upperLeft)
+{
+    Int16 prediction = (Int16)left + above - upperLeft;
+    Int16 leftDistance = prediction - left;
+    Int16 aboveDistance = prediction - above;
+    Int16 diagonalDistance = prediction - upperLeft;
+    if (leftDistance < 0) leftDistance = -leftDistance;
+    if (aboveDistance < 0) aboveDistance = -aboveDistance;
+    if (diagonalDistance < 0) diagonalDistance = -diagonalDistance;
+    if (leftDistance <= aboveDistance && leftDistance <= diagonalDistance)
+        return left;
+    return aboveDistance <= diagonalDistance ? above : upperLeft;
+}
+
+static UInt8 NearestRadarColor(PngDecodeContext *contextP, UInt8 red,
+                               UInt8 green, UInt8 blue)
+{
+    UInt32 key = ((UInt32)red << 16) | ((UInt32)green << 8) | blue;
+    UInt16 slot = (UInt16)(red ^ ((UInt16)green << 2) ^ blue) &
+        (RADAR_COLOR_CACHE_SIZE - 1);
+    UInt16 index;
+    UInt8 best = 0;
+    UInt32 bestDistance = 0xffffffffUL;
+    if (contextP->colorKeysP[slot] == key)
+        return contextP->colorValuesP[slot];
+    for (index = 0; index < RADAR_PALETTE_SIZE; index++) {
+        Int16 redDifference = (Int16)red - kRadarColors[index][0];
+        Int16 greenDifference = (Int16)green - kRadarColors[index][1];
+        Int16 blueDifference = (Int16)blue - kRadarColors[index][2];
+        UInt32 distance = (UInt32)((Int32)redDifference * redDifference) +
+            (UInt32)((Int32)greenDifference * greenDifference) +
+            (UInt32)((Int32)blueDifference * blueDifference);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = (UInt8)index;
+        }
+    }
+    contextP->colorKeysP[slot] = key;
+    contextP->colorValuesP[slot] = best;
+    return best;
+}
+
+static Boolean FinishRow(PngDecodeContext *contextP)
+{
+    UInt8 filter;
+    UInt32 byteIndex;
+    UInt16 x;
+    UInt8 *bitmapRowP;
+    UInt16 stripIndex;
+    UInt16 stripRow;
+    if (contextP->row >= contextP->height) return false;
+    filter = contextP->filteredP[0];
+    if (filter > 4) return false;
+    for (byteIndex = 0; byteIndex < contextP->rowSize - 1; byteIndex++) {
+        UInt8 encoded = contextP->filteredP[byteIndex + 1];
+        UInt8 left = byteIndex >= contextP->bytesPerPixel ?
+            contextP->currentP[byteIndex - contextP->bytesPerPixel] : 0;
+        UInt8 above = contextP->row != 0 ? contextP->previousP[byteIndex] : 0;
+        UInt8 upperLeft = contextP->row != 0 &&
+            byteIndex >= contextP->bytesPerPixel ?
+            contextP->previousP[byteIndex - contextP->bytesPerPixel] : 0;
+        UInt8 predictor = 0;
+        if (filter == 1) predictor = left;
+        else if (filter == 2) predictor = above;
+        else if (filter == 3) predictor = (UInt8)(((UInt16)left + above) / 2);
+        else if (filter == 4) predictor = Paeth(left, above, upperLeft);
+        contextP->currentP[byteIndex] = (UInt8)(encoded + predictor);
+    }
+    stripIndex = contextP->row / RADAR_STRIP_HEIGHT;
+    stripRow = contextP->row % RADAR_STRIP_HEIGHT;
+    bitmapRowP = contextP->imageP->strips[stripIndex] +
+        (UInt32)stripRow * contextP->imageP->stripRowBytes[stripIndex];
+    MemSet(bitmapRowP, contextP->imageP->stripRowBytes[stripIndex], 0);
+    for (x = 0; x < contextP->width; x++) {
+        UInt8 *pixelP = contextP->currentP +
+            (UInt32)x * contextP->bytesPerPixel;
+        UInt8 color = contextP->bytesPerPixel == 4 && pixelP[3] < 128 ? 0 :
+            NearestRadarColor(contextP, pixelP[0], pixelP[1], pixelP[2]);
+        if ((x & 1) == 0) bitmapRowP[x >> 1] = (UInt8)(color << 4);
+        else bitmapRowP[x >> 1] |= color;
+    }
+    contextP->row++;
+    contextP->rowUsed = 0;
+    return true;
+}
+
+static void InitializePalette(CanWeatherRadarImage *imageP)
+{
+    UInt16 index;
+    for (index = 0; index < RADAR_PALETTE_SIZE; index++) {
+        RGBColorType color;
+        color.index = 0;
+        color.r = kRadarColors[index][0];
+        color.g = kRadarColors[index][1];
+        color.b = kRadarColors[index][2];
+        imageP->paletteIndexes[index] = WinRGBToIndex(&color);
+    }
+}
+
+void CanWeatherDeleteRadarImage(CanWeatherRadarImage *imageP)
+{
+    UInt16 index;
+    if (imageP == 0) return;
+    for (index = 0; index < imageP->stripCount; index++)
+        if (imageP->strips[index] != 0) MemPtrFree(imageP->strips[index]);
+    MemPtrFree(imageP);
+}
+
+void CanWeatherDrawRadarImage(const CanWeatherRadarImage *imageP,
+                              Coord x, Coord y)
+{
+    UInt16 row;
+    IndexedColorType oldColor = WinSetForeColor(0);
+    for (row = 0; row < imageP->height; row++) {
+        UInt16 stripIndex = row / RADAR_STRIP_HEIGHT;
+        UInt16 stripRow = row % RADAR_STRIP_HEIGHT;
+        const UInt8 *rowP = imageP->strips[stripIndex] +
+            (UInt32)stripRow * imageP->stripRowBytes[stripIndex];
+        UInt16 column = 0;
+        while (column < imageP->width) {
+            UInt8 color = (column & 1) ? rowP[column >> 1] & 0x0f :
+                rowP[column >> 1] >> 4;
+            UInt16 runEnd = column + 1;
+            while (runEnd < imageP->width) {
+                UInt8 next = (runEnd & 1) ? rowP[runEnd >> 1] & 0x0f :
+                    rowP[runEnd >> 1] >> 4;
+                if (next != color) break;
+                runEnd++;
+            }
+            if (imageP->transparent && color == 0) {
+                column = runEnd;
+                continue;
+            }
+            WinSetForeColor(imageP->paletteIndexes[color]);
+            if (imageP->drawScale == 2) {
+                WinDrawLine(x + column * 2, y + row * 2,
+                    x + runEnd * 2 - 1, y + row * 2);
+                WinDrawLine(x + column * 2, y + row * 2 + 1,
+                    x + runEnd * 2 - 1, y + row * 2 + 1);
+            } else if (runEnd == column + 1)
+                WinDrawPixel(x + column, y + row);
+            else
+                WinDrawLine(x + column, y + row, x + runEnd - 1, y + row);
+            column = runEnd;
+        }
+    }
+    WinSetForeColor(oldColor);
+}
+
+static UInt8 ImagePixel(const CanWeatherRadarImage *imageP, UInt16 x,
+                        UInt16 y)
+{
+    UInt16 stripIndex = y / RADAR_STRIP_HEIGHT;
+    UInt16 stripRow = y % RADAR_STRIP_HEIGHT;
+    const UInt8 *rowP = imageP->strips[stripIndex] +
+        (UInt32)stripRow * imageP->stripRowBytes[stripIndex];
+    return (x & 1) ? rowP[x >> 1] & 0x0f : rowP[x >> 1] >> 4;
+}
+
+static void SetImagePixel(CanWeatherRadarImage *imageP, UInt16 x,
+                          UInt16 y, UInt8 color)
+{
+    UInt16 stripIndex = y / RADAR_STRIP_HEIGHT;
+    UInt16 stripRow = y % RADAR_STRIP_HEIGHT;
+    UInt8 *pixelP = imageP->strips[stripIndex] +
+        (UInt32)stripRow * imageP->stripRowBytes[stripIndex] + (x >> 1);
+    if ((x & 1) == 0)
+        *pixelP = (UInt8)((*pixelP & 0x0f) | (color << 4));
+    else
+        *pixelP = (UInt8)((*pixelP & 0xf0) | color);
+}
+
+static CanWeatherRadarImage *CloneRadarImage(
+    const CanWeatherRadarImage *sourceP)
+{
+    CanWeatherRadarImage *resultP;
+    UInt16 stripIndex;
+    resultP = (CanWeatherRadarImage *)MemPtrNew(sizeof(*resultP));
+    if (resultP == 0) return 0;
+    MemMove(resultP, sourceP, sizeof(*resultP));
+    for (stripIndex = 0; stripIndex < RADAR_MAX_STRIPS; stripIndex++)
+        resultP->strips[stripIndex] = 0;
+    for (stripIndex = 0; stripIndex < sourceP->stripCount; stripIndex++) {
+        UInt16 stripHeight = RADAR_STRIP_HEIGHT;
+        UInt32 size;
+        if ((UInt32)(stripIndex + 1) * RADAR_STRIP_HEIGHT > sourceP->height)
+            stripHeight = (UInt16)(sourceP->height -
+                (UInt32)stripIndex * RADAR_STRIP_HEIGHT);
+        size = (UInt32)sourceP->stripRowBytes[stripIndex] * stripHeight;
+        resultP->strips[stripIndex] = (UInt8 *)MemPtrNew(size);
+        if (resultP->strips[stripIndex] == 0) {
+            CanWeatherDeleteRadarImage(resultP);
+            return 0;
+        }
+        MemMove(resultP->strips[stripIndex], sourceP->strips[stripIndex],
+                size);
+    }
+    return resultP;
+}
+
+CanWeatherRadarImage *CanWeatherCompositeRadarImage(
+    CanWeatherRadarImage *imageP, const CanWeatherRadarImage *baseMapP)
+{
+    UInt16 row;
+    if (imageP == 0 || baseMapP == 0) return imageP;
+    if (imageP->width == baseMapP->width &&
+        imageP->height == baseMapP->height &&
+        imageP->drawScale == baseMapP->drawScale) {
+        for (row = 0; row < imageP->height; row++) {
+            UInt16 stripIndex = row / RADAR_STRIP_HEIGHT;
+            UInt16 stripRow = row % RADAR_STRIP_HEIGHT;
+            UInt16 byteIndex;
+            UInt16 rowBytes = imageP->stripRowBytes[stripIndex];
+            UInt8 *targetP = imageP->strips[stripIndex] +
+                (UInt32)stripRow * rowBytes;
+            const UInt8 *baseP = baseMapP->strips[stripIndex] +
+                (UInt32)stripRow * baseMapP->stripRowBytes[stripIndex];
+            for (byteIndex = 0; byteIndex < rowBytes; byteIndex++) {
+                UInt8 target = targetP[byteIndex];
+                UInt8 base = baseP[byteIndex];
+                if ((target & 0xf0) == 0) target |= base & 0xf0;
+                if ((target & 0x0f) == 0) target |= base & 0x0f;
+                targetP[byteIndex] = target;
+            }
+        }
+        imageP->transparent = false;
+        return imageP;
+    }
+    if (imageP->drawScale == 2 && baseMapP->drawScale == 1 &&
+        imageP->width * 2 == baseMapP->width &&
+        imageP->height * 2 == baseMapP->height) {
+        CanWeatherRadarImage *resultP = CloneRadarImage(baseMapP);
+        UInt16 y;
+        if (resultP == 0) return imageP;
+        for (y = 0; y < imageP->height; y++) {
+            UInt16 x;
+            for (x = 0; x < imageP->width; x++) {
+                UInt8 color = ImagePixel(imageP, x, y);
+                if (color != 0) {
+                    SetImagePixel(resultP, x * 2, y * 2, color);
+                    SetImagePixel(resultP, x * 2 + 1, y * 2, color);
+                    SetImagePixel(resultP, x * 2, y * 2 + 1, color);
+                    SetImagePixel(resultP, x * 2 + 1, y * 2 + 1, color);
+                }
+            }
+        }
+        resultP->transparent = false;
+        return resultP;
+    }
+    return imageP;
+}
+
+Boolean CanWeatherRadarImageIsTransparent(
+    const CanWeatherRadarImage *imageP)
+{
+    return imageP != 0 && imageP->transparent;
+}
+
+Boolean CanWeatherDrawRadarDifference(
+    const CanWeatherRadarImage *previousP,
+    const CanWeatherRadarImage *imageP, Coord x, Coord y)
+{
+    UInt16 row;
+    IndexedColorType oldColor;
+    if (previousP == 0 || imageP == 0 || previousP == imageP ||
+        previousP->width != imageP->width ||
+        previousP->height != imageP->height ||
+        previousP->drawScale != 1 || imageP->drawScale != 1 ||
+        previousP->transparent || imageP->transparent)
+        return false;
+    oldColor = WinSetForeColor(0);
+    for (row = 0; row < imageP->height; row++) {
+        UInt16 column = 0;
+        while (column < imageP->width) {
+            UInt8 color = ImagePixel(imageP, column, row);
+            if (color == ImagePixel(previousP, column, row)) {
+                column++;
+                continue;
+            }
+            {
+                UInt16 runEnd = column + 1;
+                while (runEnd < imageP->width &&
+                    ImagePixel(imageP, runEnd, row) == color &&
+                    ImagePixel(previousP, runEnd, row) != color)
+                    runEnd++;
+                WinSetForeColor(imageP->paletteIndexes[color]);
+                if (runEnd == column + 1)
+                    WinDrawPixel(x + column, y + row);
+                else
+                    WinDrawLine(x + column, y + row,
+                        x + runEnd - 1, y + row);
+                column = runEnd;
+            }
+        }
+    }
+    WinSetForeColor(oldColor);
+    return true;
+}
+
+static void DeleteDecodeJob(CanWeatherRadarDecodeJob *jobP)
+{
+    UInt16 index;
+    if (jobP == 0) return;
+    CanWeatherDeleteRadarImage(jobP->context.imageP);
+    if (jobP->context.colorKeysP != 0)
+        MemPtrFree(jobP->context.colorKeysP);
+    if (jobP->context.colorValuesP != 0)
+        MemPtrFree(jobP->context.colorValuesP);
+    if (jobP->inflatedP != 0) MemPtrFree(jobP->inflatedP);
+    if (jobP->filteredRowP != 0) MemPtrFree(jobP->filteredRowP);
+    if (jobP->decodedRows[0] != 0) MemPtrFree(jobP->decodedRows[0]);
+    if (jobP->decodedRows[1] != 0) MemPtrFree(jobP->decodedRows[1]);
+    for (index = 0; index < jobP->inflateSegmentCount; index++)
+        if (jobP->inflatedSegments[index] != 0)
+            MemPtrFree(jobP->inflatedSegments[index]);
+    if (jobP->ownsCompressed && jobP->compressedP != 0)
+        MemPtrFree(jobP->compressedP);
+    MemPtrFree(jobP);
+}
+
+static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
+{
+    static const UInt8 signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    const UInt8 *singleIdatP = 0;
+    UInt32 offset = 8;
+    UInt32 copied = 0;
+    UInt32 width = 0;
+    UInt32 height = 0;
+    UInt16 bytesPerPixel = 0;
+    UInt16 idatCount = 0;
+    UInt16 stripIndex;
+    UInt16 cacheIndex;
+    Boolean validHeader = false;
+    PngDecodeContext *contextP = &jobP->context;
+    if (jobP->length < 33 ||
+        MemCmp(jobP->dataP, signature, sizeof(signature)) != 0)
+        return false;
+    while (offset + 12 <= jobP->length) {
+        UInt32 chunkLength = ReadBigEndian32(jobP->dataP + offset);
+        const UInt8 *typeP = jobP->dataP + offset + 4;
+        if (chunkLength > jobP->length - offset - 12) return false;
+        if (MemCmp(typeP, "IHDR", 4) == 0) {
+            const UInt8 *headerP = jobP->dataP + offset + 8;
+            if (chunkLength != 13) return false;
+            width = ReadBigEndian32(headerP);
+            height = ReadBigEndian32(headerP + 4);
+            if (width == 0 || height == 0 || width > 640 || height > 480 ||
+                headerP[8] != 8 ||
+                (headerP[9] != 2 && headerP[9] != 6) ||
+                headerP[10] != 0 || headerP[11] != 0 ||
+                headerP[12] != 0) return false;
+            bytesPerPixel = headerP[9] == 6 ? 4 : 3;
+            validHeader = true;
+        } else if (MemCmp(typeP, "IDAT", 4) == 0) {
+            if (jobP->compressedLength >
+                0xffffffffUL - chunkLength) return false;
+            jobP->compressedLength += chunkLength;
+            singleIdatP = jobP->dataP + offset + 8;
+            idatCount++;
+        }
+        offset += chunkLength + 12;
+    }
+    if (!validHeader || jobP->compressedLength <= 6 || idatCount == 0)
+        return false;
+    if (idatCount == 1)
+        jobP->compressedP = (UInt8 *)singleIdatP;
+    else {
+        jobP->compressedP = (UInt8 *)MemPtrNew(jobP->compressedLength);
+        if (jobP->compressedP == 0) return false;
+        jobP->ownsCompressed = true;
+        offset = 8;
+        while (offset + 12 <= jobP->length) {
+            UInt32 chunkLength = ReadBigEndian32(jobP->dataP + offset);
+            if (MemCmp(jobP->dataP + offset + 4, "IDAT", 4) == 0) {
+                MemMove(jobP->compressedP + copied,
+                    jobP->dataP + offset + 8, chunkLength);
+                copied += chunkLength;
+            }
+            offset += chunkLength + 12;
+        }
+    }
+    contextP->width = (UInt16)width;
+    contextP->height = (UInt16)height;
+    contextP->bytesPerPixel = bytesPerPixel;
+    contextP->rowSize = 1UL + width * bytesPerPixel;
+    contextP->colorKeysP = (UInt32 *)MemPtrNew(
+        RADAR_COLOR_CACHE_SIZE * sizeof(UInt32));
+    contextP->colorValuesP = (UInt8 *)MemPtrNew(RADAR_COLOR_CACHE_SIZE);
+    if (contextP->colorKeysP == 0 || contextP->colorValuesP == 0)
+        return false;
+    for (cacheIndex = 0; cacheIndex < RADAR_COLOR_CACHE_SIZE; cacheIndex++)
+        contextP->colorKeysP[cacheIndex] = 0xffffffffUL;
+    contextP->imageP = (CanWeatherRadarImage *)MemPtrNew(
+        sizeof(*contextP->imageP));
+    if (contextP->imageP == 0) return false;
+    MemSet(contextP->imageP, sizeof(*contextP->imageP), 0);
+    contextP->imageP->width = (UInt16)width;
+    contextP->imageP->height = (UInt16)height;
+    contextP->imageP->drawScale = jobP->drawScale;
+    contextP->imageP->transparent = bytesPerPixel == 4;
+    InitializePalette(contextP->imageP);
+    contextP->imageP->stripCount = (UInt16)((height +
+        RADAR_STRIP_HEIGHT - 1) / RADAR_STRIP_HEIGHT);
+    if (contextP->imageP->stripCount > RADAR_MAX_STRIPS) return false;
+    for (stripIndex = 0;
+         stripIndex < contextP->imageP->stripCount; stripIndex++) {
+        UInt16 stripHeight = RADAR_STRIP_HEIGHT;
+        if ((UInt32)(stripIndex + 1) * RADAR_STRIP_HEIGHT > height)
+            stripHeight = (UInt16)(height -
+                (UInt32)stripIndex * RADAR_STRIP_HEIGHT);
+        contextP->imageP->stripRowBytes[stripIndex] =
+            (UInt16)((width + 1) / 2);
+        contextP->imageP->strips[stripIndex] = (UInt8 *)MemPtrNew(
+            (UInt32)contextP->imageP->stripRowBytes[stripIndex] *
+            stripHeight);
+        if (contextP->imageP->strips[stripIndex] == 0) return false;
+    }
+    jobP->expectedInflatedLength = contextP->rowSize * height;
+    if (jobP->expectedInflatedLength <= 61440UL)
+        jobP->inflatedP = (UInt8 *)MemPtrNew(
+            jobP->expectedInflatedLength);
+    else {
+        UInt16 segmentIndex;
+        jobP->segmentedInflate = true;
+        jobP->inflateSegmentCount = (UInt16)(
+            (jobP->expectedInflatedLength + RADAR_INFLATE_SEGMENT_SIZE - 1) /
+            RADAR_INFLATE_SEGMENT_SIZE);
+        if (jobP->inflateSegmentCount > RADAR_MAX_INFLATE_SEGMENTS)
+            return false;
+        for (segmentIndex = 0;
+             segmentIndex < jobP->inflateSegmentCount; segmentIndex++) {
+            UInt32 segmentLength = RADAR_INFLATE_SEGMENT_SIZE;
+            UInt32 segmentOffset =
+                (UInt32)segmentIndex * RADAR_INFLATE_SEGMENT_SIZE;
+            if (segmentLength > jobP->expectedInflatedLength - segmentOffset)
+                segmentLength =
+                    jobP->expectedInflatedLength - segmentOffset;
+            jobP->inflatedSegments[segmentIndex] =
+                (UInt8 *)MemPtrNew(segmentLength);
+            if (jobP->inflatedSegments[segmentIndex] == 0) return false;
+        }
+        jobP->filteredRowP = (UInt8 *)MemPtrNew(contextP->rowSize);
+        jobP->decodedRows[0] = (UInt8 *)MemPtrNew(contextP->rowSize - 1);
+        jobP->decodedRows[1] = (UInt8 *)MemPtrNew(contextP->rowSize - 1);
+    }
+    return (jobP->segmentedInflate && jobP->filteredRowP != 0 &&
+            jobP->decodedRows[0] != 0 && jobP->decodedRows[1] != 0) ||
+        (!jobP->segmentedInflate && jobP->inflatedP != 0);
+}
+
+static Boolean InflateDecodeJob(CanWeatherRadarDecodeJob *jobP)
+{
+    unsigned long inputLength = jobP->compressedLength - 6;
+    unsigned long inflatedLength = jobP->expectedInflatedLength;
+    int status;
+    if (jobP->segmentedInflate)
+        status = puff_segments(jobP->inflatedSegments,
+            RADAR_INFLATE_SEGMENT_SIZE, &inflatedLength,
+            jobP->compressedP + 2, &inputLength);
+    else
+        status = puff(jobP->inflatedP, &inflatedLength,
+            jobP->compressedP + 2, &inputLength);
+    return status == 0 &&
+        inflatedLength == jobP->expectedInflatedLength;
+}
+
+static Boolean DecodeRows(CanWeatherRadarDecodeJob *jobP,
+                          UInt16 rowBudget)
+{
+    PngDecodeContext *contextP = &jobP->context;
+    while (rowBudget-- != 0 && contextP->row < contextP->height) {
+        if (!jobP->segmentedInflate) {
+            contextP->filteredP = jobP->inflatedP +
+                (UInt32)contextP->row * contextP->rowSize;
+            contextP->currentP = contextP->filteredP + 1;
+            contextP->previousP = contextP->row == 0 ? 0 :
+                contextP->filteredP - contextP->rowSize + 1;
+        } else {
+            UInt32 rowOffset = (UInt32)contextP->row * contextP->rowSize;
+            UInt32 byteIndex;
+            UInt16 rowBuffer = contextP->row & 1;
+            for (byteIndex = 0; byteIndex < contextP->rowSize; byteIndex++) {
+                UInt32 sourceOffset = rowOffset + byteIndex;
+                jobP->filteredRowP[byteIndex] = jobP->inflatedSegments[
+                    sourceOffset / RADAR_INFLATE_SEGMENT_SIZE][
+                    sourceOffset % RADAR_INFLATE_SEGMENT_SIZE];
+            }
+            contextP->filteredP = jobP->filteredRowP;
+            contextP->currentP = jobP->decodedRows[rowBuffer];
+            contextP->previousP = contextP->row == 0 ? 0 :
+                jobP->decodedRows[rowBuffer ^ 1];
+        }
+        contextP->rowUsed = contextP->rowSize;
+        if (!FinishRow(contextP)) return false;
+    }
+    return true;
+}
+
+Boolean CanWeatherBeginRadarPngDecode(const UInt8 *dataP, UInt32 length,
+    UInt16 drawScale, CanWeatherRadarDecodeJob **jobPP)
+{
+    CanWeatherRadarDecodeJob *jobP;
+    if (jobPP == 0 || dataP == 0 || length == 0) return false;
+    *jobPP = 0;
+    jobP = (CanWeatherRadarDecodeJob *)MemPtrNew(sizeof(*jobP));
+    if (jobP == 0) return false;
+    MemSet(jobP, sizeof(*jobP), 0);
+    jobP->dataP = dataP;
+    jobP->length = length;
+    jobP->drawScale = drawScale;
+    jobP->state = radarDecodePrepare;
+    *jobPP = jobP;
+    return true;
+}
+
+UInt16 CanWeatherStepRadarPngDecode(CanWeatherRadarDecodeJob **jobPP,
+    UInt16 rowBudget, CanWeatherRadarImage **imagePP)
+{
+    CanWeatherRadarDecodeJob *jobP;
+    if (imagePP != 0) *imagePP = 0;
+    if (jobPP == 0 || *jobPP == 0 || imagePP == 0)
+        return canWeatherRadarDecodeFailed;
+    jobP = *jobPP;
+    if (jobP->state == radarDecodePrepare) {
+        if (!PrepareDecodeJob(jobP)) goto failed;
+        jobP->state = radarDecodeInflate;
+        return canWeatherRadarDecodeRunning;
+    }
+    if (jobP->state == radarDecodeInflate) {
+        if (!InflateDecodeJob(jobP)) goto failed;
+        jobP->state = radarDecodeRows;
+        return canWeatherRadarDecodeRunning;
+    }
+    if (rowBudget == 0) rowBudget = 1;
+    if (!DecodeRows(jobP, rowBudget)) goto failed;
+    if (jobP->context.row < jobP->context.height)
+        return canWeatherRadarDecodeRunning;
+    *imagePP = jobP->context.imageP;
+    jobP->context.imageP = 0;
+    DeleteDecodeJob(jobP);
+    *jobPP = 0;
+    return canWeatherRadarDecodeFinished;
+
+failed:
+    DeleteDecodeJob(jobP);
+    *jobPP = 0;
+    return canWeatherRadarDecodeFailed;
+}
+
+void CanWeatherCancelRadarPngDecode(CanWeatherRadarDecodeJob **jobPP)
+{
+    if (jobPP == 0 || *jobPP == 0) return;
+    DeleteDecodeJob(*jobPP);
+    *jobPP = 0;
+}
+
+CanWeatherRadarImage *CanWeatherDecodeRadarPng(const UInt8 *dataP,
+    UInt32 length, UInt16 drawScale)
+{
+    CanWeatherRadarDecodeJob *jobP = 0;
+    CanWeatherRadarImage *imageP = 0;
+    UInt16 status;
+    if (!CanWeatherBeginRadarPngDecode(dataP, length, drawScale, &jobP))
+        return 0;
+    do {
+        status = CanWeatherStepRadarPngDecode(&jobP, 0xffff, &imageP);
+    } while (status == canWeatherRadarDecodeRunning);
+    return status == canWeatherRadarDecodeFinished ? imageP : 0;
+}

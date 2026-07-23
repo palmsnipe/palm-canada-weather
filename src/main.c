@@ -1,0 +1,1238 @@
+#include <PalmOS.h>
+
+#define PALMOS 1
+#include "palm_tls.h"
+#include "canweather_http.h"
+#include "canweather_parser.h"
+#include "canweather_state.h"
+#include "city_search.h"
+#include "current_view.h"
+#include "forecast_view.h"
+#include "radar_image.h"
+#include "radar_view.h"
+#include "resource.h"
+
+#define WEATHER_URL_PREFIX "https://api.weather.gc.ca/collections/citypageweather-realtime/items/"
+#define BASEMAP_URL_PREFIX "https://maps.geogratis.gc.ca/wms/CBMT"
+#define WEATHER_BODY_CAPACITY 49152UL
+#define RADAR_BODY_CAPACITY 61440UL
+#define RADAR_FRAME_SECONDS 360UL
+#define RADAR_PLAY_TICKS 1
+#define RADAR_DECODE_ROWS_PER_STEP 8
+
+static void SwitchView(AppState *stateP, CanWeatherView view);
+static void QueueFetch(AppState *stateP, CanWeatherRequestKind kind);
+static void RequestRadarFrame(AppState *stateP, UInt16 frame,
+                              Boolean refresh);
+static void StartNextRadarPrefetch(AppState *stateP);
+static void AdvanceRadarDecode(AppState *stateP);
+
+static Boolean HasDynamicInputArea(void)
+{
+    UInt32 version = 0;
+    UInt32 flags = 0;
+    if (FtrGet(pinCreator, pinFtrAPIVersion, &version) != errNone ||
+        version < pinAPIVersion1_0)
+        return false;
+    if (version >= pinAPIVersion1_1 &&
+        FtrGet(sysFtrCreator, sysFtrNumInputAreaFlags, &flags) == errNone)
+        return (flags & grfFtrInputAreaFlagDynamic) != 0;
+    return true;
+}
+
+static Boolean UsesLegacyDynamicInputArea(void)
+{
+    UInt32 version = 0;
+    return FtrGet(pinCreator, pinFtrAPIVersion, &version) == errNone &&
+        version >= pinAPIVersion1_0 && version < pinAPIVersion1_1;
+}
+
+static Err DisplayResizedNotification(SysNotifyParamType *notifyParamsP)
+{
+    EventType event;
+    (void)notifyParamsP;
+    MemSet(&event, sizeof(event), 0);
+    event.eType = winDisplayChangedEvent;
+    EvtAddUniqueEventToQueue(&event, 0, true);
+    return errNone;
+}
+
+static void RegisterResizeNotification(AppState *stateP)
+{
+    /* PINS 1.1 posts winDisplayChangedEvent itself; only 1.0 needs the
+       notification bridge. */
+    if (!UsesLegacyDynamicInputArea() ||
+        SysCurAppDatabase(&stateP->notifyCardNo,
+                          &stateP->notifyDatabaseId) != errNone)
+        return;
+    if (SysNotifyRegister(stateP->notifyCardNo, stateP->notifyDatabaseId,
+            sysNotifyDisplayResizedEvent, DisplayResizedNotification,
+            sysNotifyNormalPriority, 0) == errNone)
+        stateP->resizeNotificationRegistered = true;
+}
+
+static void UnregisterResizeNotification(AppState *stateP)
+{
+    if (!stateP->resizeNotificationRegistered) return;
+    SysNotifyUnregister(stateP->notifyCardNo, stateP->notifyDatabaseId,
+        sysNotifyDisplayResizedEvent, sysNotifyNormalPriority);
+    stateP->resizeNotificationRegistered = false;
+}
+
+static Coord ExpandedDisplayHeight(void)
+{
+    Coord width, height;
+    WinGetDisplayExtent(&width, &height);
+    if (HasDynamicInputArea() &&
+        PINGetInputAreaState() == pinInputAreaClosed) {
+        UInt32 screenHeight = 0;
+        UInt32 density = kDensityLow;
+        UInt32 statusVisible = 0;
+        if (WinScreenGetAttribute(winScreenHeight, &screenHeight) == errNone &&
+            WinScreenGetAttribute(winScreenDensity, &density) == errNone &&
+            density != 0) {
+            Coord expanded = (Coord)(screenHeight * kDensityLow / density);
+            if (StatGetAttribute(statAttrBarVisible, &statusVisible) ==
+                    errNone && statusVisible != 0 && expanded > 14)
+                expanded -= 14;
+            if (expanded > height) height = expanded;
+        }
+    }
+    return height < 160 ? 160 : height;
+}
+
+static void ConfigureDynamicInputArea(FormType *formP)
+{
+    if (!HasDynamicInputArea()) return;
+    FrmSetDIAPolicyAttr(formP, frmDIAPolicyCustom);
+    WinSetConstraintsSize(FrmGetWindowHandle(formP), 160, 240, 240,
+        160, 160, 160);
+    if (UsesLegacyDynamicInputArea())
+        PINSetInputTriggerState(pinInputTriggerEnabled);
+}
+
+static void SetObjectBounds(FormType *formP, UInt16 id, Coord x, Coord y,
+                            Coord width, Coord height)
+{
+    RectangleType bounds;
+    RctSetRectangle(&bounds, x, y, width, height);
+    FrmSetObjectBounds(formP, FrmGetObjectIndex(formP, id), &bounds);
+}
+
+static void LayoutForm(AppState *stateP)
+{
+    FormType *formP = FrmGetActiveForm();
+    Coord width, ignoredHeight;
+    Coord height = ExpandedDisplayHeight();
+    RectangleType formBounds;
+    WinGetDisplayExtent(&width, &ignoredHeight);
+    if (width < 160) width = 160;
+    RctSetRectangle(&formBounds, 0, 0, width, height);
+    WinSetWindowBounds(FrmGetWindowHandle(formP), &formBounds);
+    if (stateP->view == canWeatherViewCurrent) {
+        SetObjectBounds(formP, CurrentGadget, 3, 18, width - 6,
+                        height - 21);
+        SetObjectBounds(formP, CurrentDetailsButton, width - 17, 1,
+                        14, 12);
+    } else if (stateP->view == canWeatherViewRadar) {
+        SetObjectBounds(formP, RadarGadget, 3, 18, width - 6,
+                        height - 39);
+        SetObjectBounds(formP, RadarTimeSlider, 3, height - 21,
+                        width - 46, 15);
+        SetObjectBounds(formP, RadarPlayButton, width - 42, height - 20,
+                        39, 14);
+    } else if (stateP->view == canWeatherViewForecast) {
+        SetObjectBounds(formP, ForecastGadget, 3, 18, width - 11,
+                        height - 20);
+        SetObjectBounds(formP, ForecastScrollBar, width - 8, 18, 7,
+                        height - 20);
+    } else if (stateP->view == canWeatherViewCity) {
+        SetObjectBounds(formP, CitySearchLabel, 3, 20, 24, 11);
+        SetObjectBounds(formP, CitySearchField, 29, 18, width - 95, 14);
+        SetObjectBounds(formP, CitySearchButton, width - 62, 18, 48, 14);
+        SetObjectBounds(formP, CityStatusLabel, 4, 36, width - 8, 11);
+        SetObjectBounds(formP, CityResultsList, 3, 49, width - 6,
+                        height - 70);
+        SetObjectBounds(formP, CityUseButton, (width - 54) / 2,
+                        height - 18, 54, 14);
+    }
+}
+
+static Boolean WeatherGadgetHandler(FormGadgetTypeInCallback *gadgetP,
+                                    UInt16 command, void *paramP)
+{
+    AppState *stateP = (AppState *)gadgetP->data;
+    (void)paramP;
+    if (command == formGadgetDrawCmd && stateP != 0) {
+        if (gadgetP->id == CurrentGadget)
+            CanWeatherDrawCurrent(&gadgetP->rect, &stateP->weather,
+                                  stateP->loading);
+        else if (gadgetP->id == RadarGadget) {
+            CanWeatherDrawRadar(&gadgetP->rect, stateP->weather.city,
+                stateP->radarBaseMapP,
+                stateP->radarFrames[stateP->radarFrame],
+                stateP->radarTimelineReady ?
+                    stateP->radarFrameTimes[stateP->radarFrame] : 0,
+                stateP->radarLocalOffsetSeconds,
+                stateP->radarLocalOffsetKnown, stateP->loading);
+            stateP->radarDisplayedImageP = stateP->loading ? 0 :
+                stateP->radarFrames[stateP->radarFrame];
+        } else
+            CanWeatherDrawForecast(&gadgetP->rect, &stateP->weather,
+                                   stateP->forecastOffset);
+        return true;
+    }
+    if (command == formGadgetEraseCmd) {
+        WinEraseRectangle(&gadgetP->rect, 0);
+        return true;
+    }
+    return false;
+}
+
+static void ConfigureGadget(AppState *stateP)
+{
+    FormType *formP = FrmGetActiveForm();
+    UInt16 index = FrmGetObjectIndex(formP, CurrentGadget);
+    FrmSetGadgetData(formP, index, stateP);
+    FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
+    index = FrmGetObjectIndex(formP, ForecastGadget);
+    FrmSetGadgetData(formP, index, stateP);
+    FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
+    index = FrmGetObjectIndex(formP, RadarGadget);
+    FrmSetGadgetData(formP, index, stateP);
+    FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
+}
+
+static Err OpenLibraries(AppState *stateP)
+{
+    UInt32 capabilities;
+    Err error = SysLibFind(PALM_TLS_LIB_NAME, &stateP->tlsRefNum);
+    if (error != errNone) {
+        error = SysLibLoad(sysFileTLibrary, PALM_TLS_LIB_CREATOR,
+                           &stateP->tlsRefNum);
+        if (error != errNone) return error;
+        stateP->tlsLoaded = true;
+    }
+    error = PalmTlsLibOpen(stateP->tlsRefNum);
+    if (error != errNone) return error;
+    stateP->tlsOpen = true;
+    error = PalmTlsLibGetCapabilities(stateP->tlsRefNum, &capabilities);
+    if (error != errNone) return error;
+    if ((capabilities & PALM_TLS_CAP_TLS_1_2) != 0)
+        stateP->tlsProtocol = palmTlsProtocolTls12;
+    else if ((capabilities & PALM_TLS_CAP_TLS_1_3) != 0)
+        stateP->tlsProtocol = palmTlsProtocolTls13;
+    else return sysErrParamErr;
+
+    return errNone;
+}
+
+static void CloseLibraries(AppState *stateP)
+{
+    if (stateP->tlsOpen) PalmTlsLibClose(stateP->tlsRefNum);
+    if (stateP->tlsLoaded) SysLibRemove(stateP->tlsRefNum);
+}
+
+static void UpdateRadarControls(AppState *stateP, Boolean draw)
+{
+    FormType *formP = FrmGetActiveForm();
+    ControlType *sliderP = (ControlType *)FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, RadarTimeSlider));
+    ControlType *buttonP = (ControlType *)FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, RadarPlayButton));
+    UInt16 minimum = 0;
+    UInt16 maximum = RADAR_FRAME_COUNT - 1;
+    UInt16 pageSize = 1;
+    UInt16 value = stateP->radarFrame;
+    CtlSetSliderValues(sliderP, &minimum, &maximum, &pageSize, &value);
+    CtlSetLabel(buttonP, "");
+    if (draw) {
+        RectangleType bounds;
+        RectangleType bar;
+        IndexedColorType oldColor;
+        RGBColorType black;
+        Coord centerX;
+        Coord centerY;
+        Int16 row;
+        CtlDrawControl(sliderP);
+        CtlDrawControl(buttonP);
+        FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarPlayButton),
+                           &bounds);
+        centerX = bounds.topLeft.x + bounds.extent.x / 2;
+        centerY = bounds.topLeft.y + bounds.extent.y / 2;
+        black.index = 0;
+        black.r = black.g = black.b = 0;
+        oldColor = WinSetForeColor(WinRGBToIndex(&black));
+        if (stateP->radarPlaying) {
+            RctSetRectangle(&bar, centerX - 4, centerY - 4, 3, 9);
+            WinDrawRectangle(&bar, 0);
+            RctSetRectangle(&bar, centerX + 2, centerY - 4, 3, 9);
+            WinDrawRectangle(&bar, 0);
+        } else {
+            for (row = -4; row <= 4; row++)
+                WinDrawLine(centerX - 3, centerY + row,
+                    centerX + 3 - (row < 0 ? -row : row), centerY + row);
+        }
+        WinSetForeColor(oldColor);
+    }
+}
+
+static void RedrawRadarView(AppState *stateP)
+{
+    FormType *formP;
+    RectangleType bounds;
+    CanWeatherRadarImage *imageP;
+    if (stateP->view != canWeatherViewRadar) return;
+    formP = FrmGetActiveForm();
+    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarGadget),
+                       &bounds);
+    imageP = stateP->radarFrames[stateP->radarFrame];
+    if (!stateP->loading && imageP != 0 &&
+        stateP->radarDisplayedImageP == imageP) {
+        UpdateRadarControls(stateP, true);
+        return;
+    }
+    if (!stateP->loading && imageP != 0 &&
+        CanWeatherDrawRadarTransition(&bounds,
+            stateP->radarDisplayedImageP, imageP,
+            stateP->radarFrameTimes[stateP->radarFrame],
+            stateP->radarLocalOffsetSeconds,
+            stateP->radarLocalOffsetKnown)) {
+        stateP->radarDisplayedImageP = imageP;
+        UpdateRadarControls(stateP, true);
+        return;
+    }
+    CanWeatherDrawRadar(&bounds, stateP->weather.city,
+        stateP->radarBaseMapP,
+        imageP,
+        stateP->radarTimelineReady ?
+            stateP->radarFrameTimes[stateP->radarFrame] : 0,
+        stateP->radarLocalOffsetSeconds,
+        stateP->radarLocalOffsetKnown, stateP->loading);
+    stateP->radarDisplayedImageP = stateP->loading ? 0 : imageP;
+    UpdateRadarControls(stateP, true);
+}
+
+static void RedrawActiveForm(AppState *stateP)
+{
+    FormType *formP = FrmGetActiveForm();
+    ConfigureGadget(stateP);
+    if (stateP->view == canWeatherViewForecast)
+        CanWeatherUpdateForecastScrollBar(&stateP->weather,
+                                          &stateP->forecastOffset);
+    if (stateP->view == canWeatherViewRadar)
+        UpdateRadarControls(stateP, false);
+    FrmDrawForm(formP);
+}
+
+static void ShowRequestError(const CanWeatherHttpResult *resultP)
+{
+    Char errorText[16];
+    Char detailText[48];
+    const Char *phaseP = "";
+    UInt16 value = resultP->error != errNone ? (UInt16)resultP->error :
+        (resultP->httpStatus != 0 ? resultP->httpStatus : resultP->status);
+    StrPrintF(errorText, "%u", value);
+    switch (resultP->phase) {
+        case 4: phaseP = "TLS open"; break;
+        case 5: phaseP = "Handshake"; break;
+        case 6: phaseP = "Send"; break;
+        case 7: phaseP = "Receive"; break;
+    }
+    if (resultP->status == canWeatherHttpTls)
+        StrPrintF(detailText, "%s: status %u, TLS %d, Net %u", phaseP,
+            resultP->tlsStatus, resultP->tlsError, resultP->netError);
+    else detailText[0] = '\0';
+    FrmCustomAlert(RequestErrorAlert, errorText, detailText, "");
+}
+
+static void DeleteRadarFrames(AppState *stateP)
+{
+    UInt16 index;
+    CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
+    stateP->radarDisplayedImageP = 0;
+    for (index = 0; index < RADAR_FRAME_COUNT; index++) {
+        CanWeatherDeleteRadarImage(stateP->radarFrames[index]);
+        stateP->radarFrames[index] = 0;
+    }
+    CanWeatherDeleteRadarImage(stateP->radarBaseMapP);
+    stateP->radarBaseMapP = 0;
+    stateP->radarTimelineReady = false;
+    stateP->radarServerTimeKnown = false;
+    stateP->radarLocalOffsetKnown = false;
+    stateP->radarBaseMapAttempted = false;
+    stateP->radarPrefetching = false;
+    stateP->radarPlaying = false;
+    stateP->radarFrame = RADAR_FRAME_COUNT - 1;
+}
+
+static void SetRadarTimelineLatest(AppState *stateP, UInt32 latest)
+{
+    UInt16 index;
+    latest -= latest % RADAR_FRAME_SECONDS;
+    /* Leave one publication interval for the newest GeoMet frame to arrive. */
+    latest -= RADAR_FRAME_SECONDS;
+    for (index = 0; index < RADAR_FRAME_COUNT; index++)
+        stateP->radarFrameTimes[index] = latest -
+            (RADAR_FRAME_COUNT - 1 - index) * RADAR_FRAME_SECONDS;
+}
+
+static UInt32 UtcNow(void)
+{
+    UInt32 now = TimGetSeconds();
+    UInt32 romVersion = 0;
+    FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion);
+    if (romVersion >= sysMakeROMVersion(4, 0, 0, sysROMStageRelease, 0))
+        now = TimTimeZoneToUTC(now,
+            (Int16)PrefGetPreference(prefTimeZone),
+            (Int16)PrefGetPreference(prefDaylightSavingAdjustment));
+    return now;
+}
+
+static void InitializeRadarTimeline(AppState *stateP)
+{
+    if (stateP->radarTimelineReady) return;
+    SetRadarTimelineLatest(stateP, UtcNow());
+    stateP->radarFrame = RADAR_FRAME_COUNT - 1;
+    stateP->radarTimelineReady = true;
+}
+
+static void FinishWeatherRequest(AppState *stateP)
+{
+    CanWeatherHttpResult *resultP = &stateP->weatherResult;
+    stateP->loading = false;
+    if (resultP->status == canWeatherHttpCancelled) {
+        CanWeatherHttpFree(resultP);
+        RedrawActiveForm(stateP);
+        return;
+    }
+    if (resultP->status != canWeatherHttpOk ||
+        !CanWeatherParseUpdate(resultP->bodyP, resultP->bodyLength,
+                               &stateP->weather)) {
+        CanWeatherHttpResult errorResult = *resultP;
+        if (resultP->status == canWeatherHttpOk) {
+            errorResult.status = canWeatherHttpProtocol;
+            errorResult.error = sysErrParamErr;
+        }
+        CanWeatherHttpFree(resultP);
+        RedrawActiveForm(stateP);
+        ShowRequestError(&errorResult);
+        return;
+    }
+    CanWeatherHttpFree(resultP);
+    stateP->forecastOffset = 0;
+    RedrawActiveForm(stateP);
+    if (stateP->view == canWeatherViewRadar &&
+        stateP->radarFetchPending) {
+        stateP->radarFetchPending = false;
+        RequestRadarFrame(stateP, stateP->radarFrame, false);
+    }
+}
+
+static void FinishRadarRequest(AppState *stateP)
+{
+    CanWeatherHttpResult *resultP = &stateP->weatherResult;
+    Boolean wasPrefetching = stateP->radarPrefetching;
+    UInt32 romVersion = 0;
+    UInt16 drawScale = 1;
+    if (resultP->status == canWeatherHttpCancelled) {
+        stateP->loading = false;
+        CanWeatherHttpFree(resultP);
+        stateP->radarPrefetching = false;
+        if (!wasPrefetching) RedrawRadarView(stateP);
+        return;
+    }
+    if (resultP->serverTime != 0 && !stateP->radarServerTimeKnown) {
+        Int32 localOffset = (Int32)(TimGetSeconds() - resultP->serverTime);
+        SetRadarTimelineLatest(stateP, resultP->serverTime);
+        stateP->radarServerTimeKnown = true;
+        /* HTTP Date is UTC. Round out request latency to recover the offset
+           represented by the Palm's visible local wall clock. */
+        if (localOffset >= 0)
+            localOffset = ((localOffset + 450L) / 900L) * 900L;
+        else
+            localOffset = -(((-localOffset + 450L) / 900L) * 900L);
+        if (localOffset >= -24L * 60L * 60L &&
+            localOffset <= 24L * 60L * 60L) {
+            stateP->radarLocalOffsetSeconds = localOffset;
+            stateP->radarLocalOffsetKnown = true;
+        }
+    }
+    if (FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion) == errNone &&
+        romVersion < sysMakeROMVersion(5, 0, 0, sysROMStageRelease, 0))
+        drawScale = 2;
+    if (resultP->status != canWeatherHttpOk ||
+        !CanWeatherBeginRadarPngDecode((const UInt8 *)resultP->bodyP,
+            resultP->bodyLength, drawScale, &stateP->radarDecodeJobP)) {
+        CanWeatherHttpResult errorResult = *resultP;
+        stateP->loading = false;
+        if (!wasPrefetching) stateP->radarPlaying = false;
+        if (resultP->status == canWeatherHttpOk) {
+            errorResult.status = canWeatherHttpProtocol;
+            errorResult.error = sysErrParamErr;
+        }
+        CanWeatherHttpFree(resultP);
+        stateP->radarPrefetching = false;
+        if (!wasPrefetching) {
+            RedrawRadarView(stateP);
+            ShowRequestError(&errorResult);
+        }
+        return;
+    }
+    stateP->radarDecodeKind = canWeatherRequestRadar;
+    stateP->radarDecodeWasPrefetching = wasPrefetching;
+}
+
+static void FinishBaseMapRequest(AppState *stateP)
+{
+    CanWeatherHttpResult *resultP = &stateP->weatherResult;
+    if (resultP->status == canWeatherHttpCancelled) {
+        stateP->loading = false;
+        CanWeatherHttpFree(resultP);
+        RedrawRadarView(stateP);
+        return;
+    }
+    if (resultP->status == canWeatherHttpOk &&
+        CanWeatherBeginRadarPngDecode((const UInt8 *)resultP->bodyP,
+            resultP->bodyLength, 1, &stateP->radarDecodeJobP)) {
+        stateP->radarDecodeKind = canWeatherRequestBaseMap;
+        stateP->radarDecodeWasPrefetching = false;
+        return;
+    }
+    stateP->loading = false;
+    CanWeatherHttpFree(resultP);
+    RedrawRadarView(stateP);
+    /* The basemap is useful context but never blocks weather radar. */
+    if (stateP->view == canWeatherViewRadar)
+        QueueFetch(stateP, canWeatherRequestRadar);
+}
+
+static void AdvanceRadarDecode(AppState *stateP)
+{
+    CanWeatherRadarImage *imageP = 0;
+    CanWeatherRadarImage *compositeP;
+    UInt16 status = CanWeatherStepRadarPngDecode(
+        &stateP->radarDecodeJobP, RADAR_DECODE_ROWS_PER_STEP, &imageP);
+    if (status == canWeatherRadarDecodeRunning) return;
+    stateP->loading = false;
+    if (status == canWeatherRadarDecodeFailed) {
+        CanWeatherHttpResult errorResult = stateP->weatherResult;
+        Boolean showError = stateP->radarDecodeKind ==
+            canWeatherRequestRadar &&
+            !stateP->radarDecodeWasPrefetching;
+        errorResult.status = canWeatherHttpProtocol;
+        errorResult.error = sysErrParamErr;
+        CanWeatherHttpFree(&stateP->weatherResult);
+        stateP->radarPrefetching = false;
+        if (stateP->radarDecodeKind == canWeatherRequestBaseMap) {
+            RedrawRadarView(stateP);
+            if (stateP->view == canWeatherViewRadar)
+                QueueFetch(stateP, canWeatherRequestRadar);
+        } else if (showError) {
+            stateP->radarPlaying = false;
+            RedrawRadarView(stateP);
+            ShowRequestError(&errorResult);
+        }
+        return;
+    }
+    CanWeatherHttpFree(&stateP->weatherResult);
+    if (stateP->radarDecodeKind == canWeatherRequestBaseMap) {
+        CanWeatherDeleteRadarImage(stateP->radarBaseMapP);
+        stateP->radarBaseMapP = imageP;
+        RedrawRadarView(stateP);
+        if (stateP->view == canWeatherViewRadar)
+            QueueFetch(stateP, canWeatherRequestRadar);
+        return;
+    }
+    compositeP = CanWeatherCompositeRadarImage(imageP,
+        stateP->radarBaseMapP);
+    if (compositeP != imageP) {
+        CanWeatherDeleteRadarImage(imageP);
+        imageP = compositeP;
+    }
+    if (stateP->radarDisplayedImageP ==
+        stateP->radarFrames[stateP->radarFetchFrame])
+        stateP->radarDisplayedImageP = 0;
+    CanWeatherDeleteRadarImage(stateP->radarFrames[stateP->radarFetchFrame]);
+    stateP->radarFrames[stateP->radarFetchFrame] = imageP;
+    stateP->radarPrefetching = false;
+    if (stateP->radarDecodeWasPrefetching) {
+        StartNextRadarPrefetch(stateP);
+        return;
+    }
+    stateP->radarFrame = stateP->radarFetchFrame;
+    if (stateP->radarPlaying)
+        stateP->radarNextFrameTick = TimGetTicks() +
+            RADAR_PLAY_TICKS * SysTicksPerSecond();
+    RedrawRadarView(stateP);
+    StartNextRadarPrefetch(stateP);
+}
+
+static void CancelWeatherRequest(AppState *stateP)
+{
+    if (stateP->weatherJobP != 0)
+        CanWeatherHttpCancel(&stateP->weatherJobP);
+    CanWeatherCancelRadarPngDecode(&stateP->radarDecodeJobP);
+    CanWeatherHttpFree(&stateP->weatherResult);
+    stateP->loading = false;
+    stateP->weatherFetchEventQueued = false;
+    stateP->radarPrefetching = false;
+}
+
+static void FormatHundredths(Char *targetP, Int16 value)
+{
+    UInt16 magnitude = value < 0 ? (UInt16)-value : (UInt16)value;
+    StrPrintF(targetP, "%s%u.%02u", value < 0 ? "-" : "",
+              magnitude / 100, magnitude % 100);
+}
+
+static void BuildRadarUrl(AppState *stateP, Char *urlP, Coord width,
+                          Coord height, UInt32 frameTime)
+{
+    Char south[16], west[16], north[16], east[16];
+    Char time[28];
+    DateTimeType dateTime;
+    FormatHundredths(south, stateP->weather.latitudeHundredths - 150);
+    FormatHundredths(north, stateP->weather.latitudeHundredths + 150);
+    FormatHundredths(west, stateP->weather.longitudeHundredths - 210);
+    FormatHundredths(east, stateP->weather.longitudeHundredths + 210);
+    TimSecondsToDateTime(frameTime, &dateTime);
+    StrPrintF(time, "%04u-%02u-%02uT%02u:%02u:%02uZ", dateTime.year,
+        dateTime.month, dateTime.day, dateTime.hour, dateTime.minute,
+        dateTime.second);
+    if (stateP->radarServerTimeKnown)
+        StrPrintF(urlP, "https://geo.weather.gc.ca/geomet?SERVICE=WMS&"
+            "VERSION=1.3.0&REQUEST=GetMap&LAYERS=RADAR_1KM_RRAI&STYLES=&"
+            "CRS=EPSG:4326&BBOX=%s,%s,%s,%s&WIDTH=%u&HEIGHT=%u&"
+            "FORMAT=image/png&TRANSPARENT=TRUE&TIME=%s",
+            south, west, north, east, width, height, time);
+    else
+        StrPrintF(urlP, "https://geo.weather.gc.ca/geomet?SERVICE=WMS&"
+            "VERSION=1.3.0&REQUEST=GetMap&LAYERS=RADAR_1KM_RRAI&STYLES=&"
+            "CRS=EPSG:4326&BBOX=%s,%s,%s,%s&WIDTH=%u&HEIGHT=%u&"
+            "FORMAT=image/png&TRANSPARENT=TRUE",
+            south, west, north, east, width, height);
+}
+
+static void BuildBaseMapUrl(AppState *stateP, Char *urlP, Coord width,
+                            Coord height)
+{
+    Char south[16], west[16], north[16], east[16];
+    FormatHundredths(south, stateP->weather.latitudeHundredths - 150);
+    FormatHundredths(north, stateP->weather.latitudeHundredths + 150);
+    FormatHundredths(west, stateP->weather.longitudeHundredths - 210);
+    FormatHundredths(east, stateP->weather.longitudeHundredths + 210);
+    StrPrintF(urlP, BASEMAP_URL_PREFIX "?SERVICE=WMS&VERSION=1.3.0&"
+        "REQUEST=GetMap&LAYERS=CBMT&STYLES=&CRS=EPSG:4326&"
+        "BBOX=%s,%s,%s,%s&WIDTH=%u&HEIGHT=%u&FORMAT=image/png&"
+        "TRANSPARENT=FALSE", south, west, north, east, width, height);
+}
+
+static void AdvanceWeatherRequest(AppState *stateP)
+{
+    if (stateP->weatherJobP == 0) {
+        Char url[384];
+        UInt32 bodyCapacity = WEATHER_BODY_CAPACITY;
+        if (!stateP->radarPrefetching) {
+            stateP->loading = true;
+            if (stateP->requestKind == canWeatherRequestRadar ||
+                stateP->requestKind == canWeatherRequestBaseMap)
+                RedrawRadarView(stateP);
+            else
+                RedrawActiveForm(stateP);
+        }
+        if (stateP->requestKind == canWeatherRequestRadar ||
+            stateP->requestKind == canWeatherRequestBaseMap) {
+            FormType *formP = FrmGetActiveForm();
+            RectangleType bounds;
+            Coord width;
+            Coord height;
+            UInt32 romVersion = 0;
+            Boolean legacyRadar = false;
+            FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarGadget),
+                               &bounds);
+            width = bounds.extent.x;
+            height = bounds.extent.y - 27;
+            if (stateP->requestKind == canWeatherRequestRadar &&
+                FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion) ==
+                    errNone && romVersion < sysMakeROMVersion(5, 0, 0,
+                    sysROMStageRelease, 0))
+                legacyRadar = true;
+            /* Keep the RGBA scanline buffer below Palm's 64 KiB heap-chunk
+               limit. High-density screens scale standard coordinates. */
+            if (width > 154) width = 154;
+            if (height > 174) height = 174;
+            if (legacyRadar) {
+                width = (width + 1) / 2;
+                height = height / 2;
+            }
+            if (stateP->requestKind == canWeatherRequestBaseMap)
+                BuildBaseMapUrl(stateP, url, width, height);
+            else
+                BuildRadarUrl(stateP, url, width, height,
+                    stateP->radarFrameTimes[stateP->radarFetchFrame]);
+            bodyCapacity = RADAR_BODY_CAPACITY;
+        } else {
+            StrPrintF(url, "%s%s?f=json", WEATHER_URL_PREFIX,
+                      stateP->cityId);
+        }
+        if (!CanWeatherHttpStart(stateP->tlsRefNum, stateP->tlsProtocol,
+                url, bodyCapacity,
+                stateP->requestKind == canWeatherRequestRadar,
+                &stateP->weatherConnectionP,
+                &stateP->weatherResult, &stateP->weatherJobP)) {
+            if (stateP->requestKind == canWeatherRequestRadar)
+                FinishRadarRequest(stateP);
+            else if (stateP->requestKind == canWeatherRequestBaseMap)
+                FinishBaseMapRequest(stateP);
+            else FinishWeatherRequest(stateP);
+            return;
+        }
+    } else if (CanWeatherHttpStep(&stateP->weatherJobP) ==
+               canWeatherHttpFinished) {
+        if (stateP->requestKind == canWeatherRequestRadar)
+            FinishRadarRequest(stateP);
+        else if (stateP->requestKind == canWeatherRequestBaseMap)
+            FinishBaseMapRequest(stateP);
+        else FinishWeatherRequest(stateP);
+        return;
+    }
+    QueueFetch(stateP, stateP->requestKind);
+}
+
+static void QueueFetch(AppState *stateP, CanWeatherRequestKind kind)
+{
+    if (stateP->weatherFetchEventQueued) return;
+    if (stateP->weatherJobP == 0) stateP->requestKind = kind;
+    /* EventLoop wakes on a short timeout while this flag is set.  Avoid a
+       self-replenishing custom-event stream, which can get ahead of pen and
+       menu input while a background radar prefetch is active. */
+    stateP->weatherFetchEventQueued = true;
+}
+
+static void StartNextRadarPrefetch(AppState *stateP)
+{
+    UInt16 frame;
+    if (stateP->view != canWeatherViewRadar) {
+        CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
+        return;
+    }
+    if (stateP->radarPlaying ||
+        stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0 ||
+        stateP->radarPrefetching)
+        return;
+    /* Playback wraps from the newest frame to the oldest, so warm that end
+       of the timeline first. Keep only one background request in flight. */
+    for (frame = 0; frame < RADAR_FRAME_COUNT; frame++) {
+        if (stateP->radarFrames[frame] == 0) {
+            stateP->radarFetchFrame = frame;
+            stateP->radarPrefetching = true;
+            QueueFetch(stateP, canWeatherRequestRadar);
+            return;
+        }
+    }
+    CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
+}
+
+static void RequestRadarFrame(AppState *stateP, UInt16 frame,
+                              Boolean refresh)
+{
+    InitializeRadarTimeline(stateP);
+    if (!stateP->radarServerTimeKnown) frame = RADAR_FRAME_COUNT - 1;
+    if (frame >= RADAR_FRAME_COUNT) frame = RADAR_FRAME_COUNT - 1;
+    stateP->radarFrame = frame;
+    if (stateP->radarPrefetching || stateP->radarDecodeJobP != 0)
+        CancelWeatherRequest(stateP);
+    if (stateP->radarFrames[frame] != 0 && !refresh) {
+        RedrawRadarView(stateP);
+        StartNextRadarPrefetch(stateP);
+        return;
+    }
+    if (stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0)
+        CancelWeatherRequest(stateP);
+    stateP->radarFetchFrame = frame;
+    if (stateP->radarBaseMapP == 0 &&
+        !stateP->radarBaseMapAttempted) {
+        stateP->radarBaseMapAttempted = true;
+        QueueFetch(stateP, canWeatherRequestBaseMap);
+        return;
+    }
+    QueueFetch(stateP, canWeatherRequestRadar);
+}
+
+static void SetObjectVisible(FormType *formP, UInt16 id, Boolean visible)
+{
+    UInt16 index = FrmGetObjectIndex(formP, id);
+    if (visible) FrmShowObject(formP, index);
+    else FrmHideObject(formP, index);
+}
+
+static void SetGraffitiIndicatorVisible(FormType *formP, Boolean visible)
+{
+    UInt16 index;
+    UInt16 count = FrmGetNumberOfObjects(formP);
+    for (index = 0; index < count; index++) {
+        if (FrmGetObjectType(formP, index) == frmGraffitiStateObj) {
+            if (visible) FrmShowObject(formP, index);
+            else FrmHideObject(formP, index);
+            return;
+        }
+    }
+}
+
+static void SetViewVisible(FormType *formP, CanWeatherView view,
+                           Boolean visible)
+{
+    if (view == canWeatherViewCurrent) {
+        SetObjectVisible(formP, CurrentGadget, visible);
+        SetObjectVisible(formP, CurrentDetailsButton, visible);
+    } else if (view == canWeatherViewRadar) {
+        SetObjectVisible(formP, RadarGadget, visible);
+        SetObjectVisible(formP, RadarTimeSlider, visible);
+        SetObjectVisible(formP, RadarPlayButton, visible);
+    } else if (view == canWeatherViewForecast) {
+        SetObjectVisible(formP, ForecastGadget, visible);
+        SetObjectVisible(formP, ForecastScrollBar, visible);
+    } else if (view == canWeatherViewCity) {
+        SetObjectVisible(formP, CitySearchLabel, visible);
+        SetObjectVisible(formP, CitySearchField, visible);
+        SetObjectVisible(formP, CitySearchButton, visible);
+        SetObjectVisible(formP, CityStatusLabel, visible);
+        SetObjectVisible(formP, CityResultsList, visible);
+        SetObjectVisible(formP, CityUseButton, visible);
+        SetGraffitiIndicatorVisible(formP, visible);
+    }
+}
+
+static void AppendDetailLine(Char *targetP, UInt16 capacity,
+                             const Char *lineP)
+{
+    UInt16 used = StrLen(targetP);
+    UInt16 length = StrLen(lineP);
+    if (used >= capacity - 1) return;
+    if (length > capacity - used - 1) length = capacity - used - 1;
+    MemMove(targetP + used, lineP, length);
+    targetP[used + length] = '\0';
+}
+
+static void FormatTenths(Char *targetP, Int16 value)
+{
+    UInt16 magnitude = value < 0 ? (UInt16)-value : (UInt16)value;
+    StrPrintF(targetP, "%s%u.%u", value < 0 ? "-" : "",
+              magnitude / 10, magnitude % 10);
+}
+
+static void ShowWeatherDetails(const CanWeatherData *weatherP)
+{
+    Char details[320];
+    Char line[96];
+    Char value[16];
+    details[0] = '\0';
+    StrPrintF(line, "Humidity: %d%%\nWind: %s %d km/h\n",
+              weatherP->humidity, weatherP->windDirection,
+              weatherP->windSpeed);
+    AppendDetailLine(details, sizeof(details), line);
+    if (weatherP->hasWindGust) {
+        StrPrintF(line, "Wind gust: %d km/h\n", weatherP->windGust);
+        AppendDetailLine(details, sizeof(details), line);
+    }
+    if (weatherP->hasWindBearing) {
+        StrPrintF(line, "Wind bearing: %d\260\n", weatherP->windBearing);
+        AppendDetailLine(details, sizeof(details), line);
+    }
+    if (weatherP->hasDewPoint) {
+        FormatTenths(value, weatherP->dewPointTenths);
+        StrPrintF(line, "Dew point: %s\260C\n", value);
+        AppendDetailLine(details, sizeof(details), line);
+    }
+    if (weatherP->hasPressure) {
+        FormatTenths(value, weatherP->pressureTenths);
+        if (weatherP->pressureTendency[0] != '\0')
+            StrPrintF(line, "Pressure: %s kPa (%s)\n", value,
+                      weatherP->pressureTendency);
+        else
+            StrPrintF(line, "Pressure: %s kPa\n", value);
+        AppendDetailLine(details, sizeof(details), line);
+    }
+    if (weatherP->station[0] != '\0') {
+        StrPrintF(line, "Station: %s", weatherP->station);
+        AppendDetailLine(details, sizeof(details), line);
+    }
+    FrmCustomAlert(WeatherDetailsAlert, details, "", "");
+}
+
+static void InitializeCityView(AppState *stateP)
+{
+    FieldType *fieldP = (FieldType *)FrmGetObjectPtr(
+        FrmGetActiveForm(), FrmGetObjectIndex(FrmGetActiveForm(),
+        CitySearchField));
+    ListType *listP = (ListType *)FrmGetObjectPtr(
+        FrmGetActiveForm(), FrmGetObjectIndex(FrmGetActiveForm(),
+        CityResultsList));
+    if (FldGetTextHandle(fieldP) == 0) {
+        MemHandle fieldH = MemHandleNew(32);
+        if (fieldH != 0) {
+            Char *textP = (Char *)MemHandleLock(fieldH);
+            textP[0] = '\0';
+            MemHandleUnlock(fieldH);
+            FldSetTextHandle(fieldP, fieldH);
+        }
+    }
+    stateP->cityResultCount = 0;
+    LstSetListChoices(listP, 0, 0);
+    CanWeatherSetCityStatus("Enter at least 2 characters");
+}
+
+static void OpenActiveForm(AppState *stateP)
+{
+    FormType *formP = FrmGetActiveForm();
+    LayoutForm(stateP);
+    ConfigureGadget(stateP);
+    InitializeCityView(stateP);
+    SetViewVisible(formP, canWeatherViewForecast, false);
+    SetViewVisible(formP, canWeatherViewRadar, false);
+    SetViewVisible(formP, canWeatherViewCity, false);
+    SetViewVisible(formP, canWeatherViewCurrent, true);
+    FrmDrawForm(formP);
+    if (stateP->fetchPending && stateP->view == canWeatherViewCurrent) {
+        stateP->fetchPending = false;
+        QueueFetch(stateP, canWeatherRequestWeather);
+    }
+}
+
+static Err PrepareForms(void)
+{
+    FormType *formP = FrmInitForm(MainForm);
+    if (formP == 0) return memErrNotEnoughSpace;
+    ConfigureDynamicInputArea(formP);
+    return errNone;
+}
+
+static void SwitchView(AppState *stateP, CanWeatherView view)
+{
+    FormType *formP = FrmGetActiveForm();
+    Char *titleP;
+    if (view == stateP->view) return;
+    if (stateP->view == canWeatherViewRadar) {
+        stateP->radarPlaying = false;
+        stateP->radarDisplayedImageP = 0;
+        if (stateP->radarPrefetching || stateP->radarDecodeJobP != 0 ||
+            (stateP->weatherJobP != 0 &&
+             (stateP->requestKind == canWeatherRequestRadar ||
+              stateP->requestKind == canWeatherRequestBaseMap)))
+            CancelWeatherRequest(stateP);
+        else
+            CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
+    }
+    SetViewVisible(formP, stateP->view, false);
+    stateP->view = view;
+    titleP = view == canWeatherViewForecast ? "Weekly Forecast" :
+        (view == canWeatherViewRadar ? "Radar" :
+        (view == canWeatherViewCity ? "Select City" : "CanWeather"));
+    FrmSetTitle(formP, titleP);
+    if (HasDynamicInputArea()) PINSetInputAreaState(stateP->diaState);
+    LayoutForm(stateP);
+    if (view == canWeatherViewCity) InitializeCityView(stateP);
+    if (view == canWeatherViewForecast)
+        CanWeatherUpdateForecastScrollBar(&stateP->weather,
+                                          &stateP->forecastOffset);
+    if (view == canWeatherViewRadar) InitializeRadarTimeline(stateP);
+    SetViewVisible(formP, view, true);
+    FrmDrawForm(formP);
+    if (HasDynamicInputArea()) PINSetInputAreaState(stateP->diaState);
+    if (stateP->fetchPending && view == canWeatherViewCurrent) {
+        stateP->fetchPending = false;
+        QueueFetch(stateP, canWeatherRequestWeather);
+    }
+    if (view == canWeatherViewRadar &&
+        stateP->radarFrames[stateP->radarFrame] == 0) {
+        if (stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0)
+            stateP->radarFetchPending = true;
+        else if (stateP->weather.latitudeHundredths != 0 ||
+                 stateP->weather.longitudeHundredths != 0)
+            RequestRadarFrame(stateP, stateP->radarFrame, false);
+    } else if (view == canWeatherViewRadar)
+        StartNextRadarPrefetch(stateP);
+}
+
+static void SetRadarPlaying(AppState *stateP, Boolean playing)
+{
+    if (playing && (stateP->radarPrefetching ||
+                    stateP->radarDecodeJobP != 0))
+        CancelWeatherRequest(stateP);
+    stateP->radarPlaying = playing;
+    stateP->radarNextFrameTick = TimGetTicks();
+    RedrawRadarView(stateP);
+    if (!playing) StartNextRadarPrefetch(stateP);
+}
+
+static void AdvanceRadarPlayback(AppState *stateP)
+{
+    UInt16 nextFrame;
+    if (!stateP->radarPlaying || stateP->view != canWeatherViewRadar ||
+        stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0 ||
+        (Int32)(TimGetTicks() - stateP->radarNextFrameTick) < 0)
+        return;
+    nextFrame = stateP->radarFrame + 1;
+    if (nextFrame >= RADAR_FRAME_COUNT) nextFrame = 0;
+    RequestRadarFrame(stateP, nextFrame, false);
+    if (stateP->radarFrames[nextFrame] != 0)
+        stateP->radarNextFrameTick = TimGetTicks() +
+            RADAR_PLAY_TICKS * SysTicksPerSecond();
+}
+
+static Boolean HandleEvent(EventType *eventP, AppState *stateP)
+{
+    FormType *formP;
+    if ((UInt16)eventP->eType == winDisplayChangedEvent) {
+        Coord oldRadarHeight = 0;
+        Coord newRadarHeight = 0;
+        Boolean radarSizeChanged = false;
+        RectangleType radarBounds;
+        /* Opening a menu on the E3 can emit a transient resize notification
+           even though the user did not touch the DIA trigger.  Do not let
+           that temporary state replace the last user-selected form height. */
+        if (stateP->menuActive || MenuGetActiveMenu() != 0) return true;
+        if (HasDynamicInputArea())
+            stateP->diaState = PINGetInputAreaState();
+        if (stateP->view == canWeatherViewRadar) {
+            FrmGetObjectBounds(FrmGetActiveForm(), FrmGetObjectIndex(
+                FrmGetActiveForm(), RadarGadget), &radarBounds);
+            oldRadarHeight = radarBounds.extent.y;
+        }
+        LayoutForm(stateP);
+        if (stateP->view == canWeatherViewRadar) {
+            FrmGetObjectBounds(FrmGetActiveForm(), FrmGetObjectIndex(
+                FrmGetActiveForm(), RadarGadget), &radarBounds);
+            newRadarHeight = radarBounds.extent.y;
+            radarSizeChanged = oldRadarHeight != newRadarHeight;
+            if (radarSizeChanged) {
+                CancelWeatherRequest(stateP);
+                DeleteRadarFrames(stateP);
+            }
+        }
+        ConfigureGadget(stateP);
+        if (stateP->view == canWeatherViewForecast)
+            CanWeatherUpdateForecastScrollBar(&stateP->weather,
+                                              &stateP->forecastOffset);
+        FrmDrawForm(FrmGetActiveForm());
+        if (stateP->view == canWeatherViewRadar) {
+            UpdateRadarControls(stateP, true);
+            if (radarSizeChanged)
+                RequestRadarFrame(stateP, RADAR_FRAME_COUNT - 1, false);
+        }
+        return true;
+    }
+    switch ((UInt16)eventP->eType) {
+        case frmLoadEvent:
+            formP = FrmInitForm(eventP->data.frmLoad.formID);
+            ConfigureDynamicInputArea(formP);
+            FrmSetActiveForm(formP);
+            return true;
+        case frmOpenEvent:
+            OpenActiveForm(stateP);
+            return true;
+        case winEnterEvent:
+            if (UsesLegacyDynamicInputArea())
+                PINSetInputTriggerState(pinInputTriggerEnabled);
+            break;
+        case ctlSelectEvent:
+            if (eventP->data.ctlSelect.controlID ==
+                CurrentDetailsButton) {
+                ShowWeatherDetails(&stateP->weather);
+                return true;
+            }
+            if (eventP->data.ctlSelect.controlID == CitySearchButton) {
+                CanWeatherSearchCities(stateP);
+                return true;
+            }
+            if (eventP->data.ctlSelect.controlID == CityUseButton) {
+                if (CanWeatherUseSelectedCity(stateP)) {
+                    CancelWeatherRequest(stateP);
+                    DeleteRadarFrames(stateP);
+                    stateP->radarFetchPending = false;
+                    stateP->fetchPending = true;
+                    SwitchView(stateP, canWeatherViewCurrent);
+                }
+                return true;
+            }
+            if (eventP->data.ctlSelect.controlID == RadarPlayButton) {
+                SetRadarPlaying(stateP, !stateP->radarPlaying);
+                return true;
+            }
+            if (eventP->data.ctlSelect.controlID == RadarTimeSlider) {
+                stateP->radarPlaying = false;
+                RequestRadarFrame(stateP,
+                    eventP->data.ctlSelect.value, false);
+                return true;
+            }
+            break;
+        case menuEvent:
+            if (eventP->data.menu.itemID == CurrentMenuItem) {
+                SwitchView(stateP, canWeatherViewCurrent);
+                return true;
+            }
+            if (eventP->data.menu.itemID == WeeklyMenuItem) {
+                SwitchView(stateP, canWeatherViewForecast);
+                return true;
+            }
+            if (eventP->data.menu.itemID == RadarMenuItem) {
+                SwitchView(stateP, canWeatherViewRadar);
+                return true;
+            }
+            if (eventP->data.menu.itemID == SelectCityMenuItem) {
+                SwitchView(stateP, canWeatherViewCity);
+                return true;
+            }
+            if (eventP->data.menu.itemID == RefreshMenuItem) {
+                CancelWeatherRequest(stateP);
+                if (stateP->view == canWeatherViewRadar)
+                    RequestRadarFrame(stateP, stateP->radarFrame, true);
+                else if (stateP->view == canWeatherViewCurrent)
+                    QueueFetch(stateP, canWeatherRequestWeather);
+                else {
+                    stateP->fetchPending = true;
+                    SwitchView(stateP, canWeatherViewCurrent);
+                }
+                return true;
+            }
+            if (eventP->data.menu.itemID == AboutMenuItem) {
+                FrmCustomAlert(AboutAlert, APP_VERSION, "", "");
+                return true;
+            }
+            if (eventP->data.menu.itemID == NoticesMenuItem) {
+                FrmAlert(NoticesAlert);
+                return true;
+            }
+            break;
+        case sclRepeatEvent:
+            if (eventP->data.sclRepeat.scrollBarID == ForecastScrollBar) {
+                CanWeatherScrollForecastTo(&stateP->weather,
+                    &stateP->forecastOffset,
+                    eventP->data.sclRepeat.newValue);
+                return true;
+            }
+            break;
+        case sclExitEvent:
+            if (eventP->data.sclRepeat.scrollBarID == ForecastScrollBar) {
+                CanWeatherScrollForecastTo(&stateP->weather,
+                    &stateP->forecastOffset,
+                    eventP->data.sclRepeat.newValue);
+                return true;
+            }
+            break;
+        case nilEvent:
+            if (stateP->radarDecodeJobP != 0)
+                AdvanceRadarDecode(stateP);
+            if (stateP->weatherFetchEventQueued) {
+                stateP->weatherFetchEventQueued = false;
+                AdvanceWeatherRequest(stateP);
+            }
+            AdvanceRadarPlayback(stateP);
+            return stateP->radarPlaying ||
+                stateP->weatherFetchEventQueued ||
+                stateP->radarDecodeJobP != 0;
+        case keyDownEvent:
+            if (stateP->view == canWeatherViewCity &&
+                eventP->data.keyDown.chr == linefeedChr) {
+                CanWeatherSearchCities(stateP);
+                return true;
+            }
+            if (stateP->view == canWeatherViewForecast &&
+                (eventP->data.keyDown.chr == chrPageDown ||
+                eventP->data.keyDown.chr == chrDownArrow)) {
+                CanWeatherScrollForecastTo(&stateP->weather,
+                    &stateP->forecastOffset, stateP->forecastOffset + 1);
+                return true;
+            }
+            if (stateP->view == canWeatherViewForecast &&
+                (eventP->data.keyDown.chr == chrPageUp ||
+                eventP->data.keyDown.chr == chrUpArrow)) {
+                CanWeatherScrollForecastTo(&stateP->weather,
+                    &stateP->forecastOffset,
+                    (Int16)stateP->forecastOffset - 1);
+                return true;
+            }
+            break;
+        default:
+            break;
+    }
+    return false;
+}
+
+static void EventLoop(AppState *stateP)
+{
+    EventType event;
+    UInt16 error;
+    Int32 waitTicks;
+    do {
+        if (stateP->weatherFetchEventQueued ||
+            stateP->radarDecodeJobP != 0)
+            waitTicks = 1;
+        else if (stateP->radarPlaying)
+            waitTicks = SysTicksPerSecond() / 4;
+        else
+            waitTicks = evtWaitForever;
+        EvtGetEvent(&event, waitTicks);
+        if (event.eType == keyDownEvent &&
+            event.data.keyDown.chr == menuChr) {
+            stateP->menuActive = true;
+        }
+        if (!SysHandleEvent(&event) && !MenuHandleEvent(0, &event, &error) &&
+            !HandleEvent(&event, stateP)) FrmDispatchEvent(&event);
+        if (stateP->menuActive && MenuGetActiveMenu() == 0 &&
+            event.eType != keyDownEvent)
+            stateP->menuActive = false;
+    } while (event.eType != appStopEvent);
+}
+
+UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
+{
+    AppState *stateP;
+    UInt32 romVersion;
+    Err error;
+    Char errorText[16];
+    (void)cmdPBP;
+    (void)launchFlags;
+    if (cmd != sysAppLaunchCmdNormalLaunch) return errNone;
+    FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion);
+    if (romVersion < sysMakeROMVersion(MIN_OS_MAJOR, MIN_OS_MINOR, 0,
+                                       sysROMStageRelease, 0)) {
+        FrmAlert(RomIncompatibleAlert);
+        return sysErrRomIncompatible;
+    }
+    stateP = (AppState *)MemPtrNew(sizeof(*stateP));
+    if (stateP == 0) return memErrNotEnoughSpace;
+    MemSet(stateP, sizeof(*stateP), 0);
+    stateP->view = canWeatherViewCurrent;
+    stateP->diaState = HasDynamicInputArea() ? PINGetInputAreaState() :
+        pinInputAreaOpen;
+    CanWeatherLoadCityPreference(stateP);
+    stateP->fetchPending = true;
+    error = OpenLibraries(stateP);
+    if (error != errNone) {
+        StrPrintF(errorText, "%u", (UInt16)error);
+        FrmCustomAlert(LibraryMissingAlert, errorText, "", "");
+        CloseLibraries(stateP);
+        MemPtrFree(stateP);
+        return error;
+    }
+    error = PrepareForms();
+    if (error != errNone) {
+        FrmCloseAllForms();
+        CloseLibraries(stateP);
+        MemPtrFree(stateP);
+        return error;
+    }
+    RegisterResizeNotification(stateP);
+    FrmSetActiveForm(FrmGetFormPtr(MainForm));
+    OpenActiveForm(stateP);
+    EventLoop(stateP);
+    CancelWeatherRequest(stateP);
+    DeleteRadarFrames(stateP);
+    UnregisterResizeNotification(stateP);
+    FrmCloseAllForms();
+    CloseLibraries(stateP);
+    MemPtrFree(stateP);
+    return errNone;
+}

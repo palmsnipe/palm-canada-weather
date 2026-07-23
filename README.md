@@ -1,0 +1,113 @@
+# CanWeather for Palm OS
+
+CanWeather is a Palm OS 3.5+ client for Environment and Climate Change
+Canada's GeoMet weather services. It displays current conditions, alerts, a
+five-day temperature graph, a multi-period forecast, city search, and an
+animated rain-rate radar view.
+
+The radar view combines GeoMet radar frames with Natural Resources Canada's
+Canada Base Map – Transportation. It caches and animates eleven frames spanning
+one hour. The application decodes PNG images directly with Mark Adler's small
+`puff` DEFLATE implementation and supports classic 160x160 displays as well as
+high-density Palm OS 5 devices with a dynamic input area.
+
+## Repository layout
+
+- `src/`: application, networking, weather parsing, radar decoding, and views
+- `resources/`: Palm resources, city catalogue, and condition artwork
+- `tests/`: host-side parser and city-catalogue tests
+- `tools/`: scripts for regenerating the catalogue and weather artwork
+- `toolchain/`: the application linker script
+
+## Requirements
+
+- macOS with Xcode Command Line Tools
+- Homebrew
+- Python 3
+- sibling `palm-toolchain` and `palm-tls` repositories
+
+The expected layout is:
+
+```text
+projects/
+  palm-toolchain/
+  palm-tls/
+  palm-canada-weather/
+```
+
+Set `TOOLCHAIN_ROOT`, `PALM_TOOLCHAIN_PREFIX`, or `PALM_TLS_ROOT` when using a
+different layout.
+
+## Setup and build
+
+Bootstrap `palm-toolchain` and `palm-tls` according to their READMEs first.
+The Palm OS SDK is provided by the user while bootstrapping the toolchain.
+
+Install this repository's small set of host tools:
+
+```sh
+brew bundle
+```
+
+Build the default debug application, PalmTLS Modern dependency, and run all
+host and PRC checks:
+
+```sh
+make test
+```
+
+Build the optimized application with:
+
+```sh
+make release
+```
+
+Generated files remain under the ignored `build/` directory. `make clean`
+removes them. The source weather artwork and generated city catalogue required
+for an offline build are committed to the repository.
+
+## Install
+
+Install exactly one PalmTLS Modern variant appropriate for the device:
+
+```text
+../palm-tls/library/build/palm/PalmTLS68K-Modern.prc
+../palm-tls/library/build/palm/PalmTLSArm-Modern.prc
+```
+
+Then install:
+
+```text
+build/release/CanWeather.prc
+```
+
+HTTP parsing is compiled directly into CanWeather, so there is no additional
+HTTP PRC to install.
+
+The app prefers TLS 1.2 and falls back to TLS 1.3 when necessary. Certificate
+verification is currently disabled because this experimental PalmTLS profile
+does not include the full modern trust stack. Do not use the application for
+sensitive information.
+
+## Refresh bundled data
+
+The normal build is offline. To download the current Environment and Climate
+Change Canada fallback GIF artwork and regenerate the GeoMet city catalogue,
+run:
+
+```sh
+make assets
+```
+
+This intentionally changes tracked files; review those changes before
+committing them. See [THIRD_PARTY.md](THIRD_PARTY.md) for attribution and reuse
+terms.
+
+## License
+
+Copyright (C) 2026 Cyril Morales.
+
+Original source code in this repository is licensed under the GNU General
+Public License, version 3 or (at your option) any later version. See `LICENSE`.
+Bundled third-party code, data, and artwork retain their own terms as described
+in `THIRD_PARTY.md`.

@@ -1,0 +1,92 @@
+#include "resource.h"
+#include "weather-icons.rcp"
+
+DATA "code" ID 1 "code0001.bin"
+DATA "city" ID CityCatalog "cities.bin"
+// Priority 30, 32 KiB stack, 12 KiB minimum free heap.
+HEX "pref" ID 0 0x00 0x1e 0x00 0x00 0x80 0x00 0x00 0x00 0x30 0x00
+
+FORM ID MainForm AT (0 0 160 160)
+MENUID MainMenu
+BEGIN
+    TITLE "CanWeather"
+    GADGET ID CurrentGadget AT (3 18 154 119) EXTENDED
+    BUTTON "i" ID CurrentDetailsButton AT (143 1 14 12) FONT 1 NOFRAME
+    GADGET ID RadarGadget AT (3 18 154 119) EXTENDED
+    SLIDER ID RadarTimeSlider AT (3 139 114 15) VALUE 10 MIN 0 MAX 10 PAGESIZE 1
+    BUTTON " " ID RadarPlayButton AT (120 137 37 14)
+    GADGET ID ForecastGadget AT (3 18 149 119) EXTENDED
+    SCROLLBAR ID ForecastScrollBar AT (152 18 7 119) VALUE 0 MIN 0 MAX 0 PAGESIZE 5
+    LABEL "City:" ID CitySearchLabel AT (3 20)
+    FIELD ID CitySearchField AT (29 18 65 14) EDITABLE UNDERLINED SINGLELINE MAXCHARS 30
+    BUTTON "Search" ID CitySearchButton AT (98 18 48 14)
+    GRAFFITISTATEINDICATOR AT (148 20)
+    LABEL "Enter at least 2 characters" ID CityStatusLabel AT (4 36)
+    LIST "No results" ID CityResultsList AT (3 49 154 88) VISIBLEITEMS 7
+    BUTTON "Use city" ID CityUseButton AT (53 142 54 14)
+END
+
+MENU ID MainMenu
+BEGIN
+    PULLDOWN "Forecast"
+    BEGIN
+        MENUITEM "Current conditions" ID CurrentMenuItem "C"
+        MENUITEM "Weekly forecast" ID WeeklyMenuItem "W"
+        MENUITEM "Radar" ID RadarMenuItem "D"
+        MENUITEM "Select city..." ID SelectCityMenuItem "S"
+        MENUITEM "Refresh" ID RefreshMenuItem "R"
+    END
+    PULLDOWN "Options"
+    BEGIN
+        MENUITEM "About CanWeather" ID AboutMenuItem "A"
+        MENUITEM "Third-party notices" ID NoticesMenuItem
+    END
+END
+
+ALERT ID RomIncompatibleAlert INFORMATION
+BEGIN
+    TITLE "Palm OS 3.5 Required"
+    MESSAGE "CanWeather requires Palm OS 3.5 or later."
+    BUTTONS "OK"
+END
+
+ALERT ID LibraryMissingAlert ERROR
+BEGIN
+    TITLE "PalmTLS Required"
+    MESSAGE "Install PalmTLS before launching CanWeather. Error: ^1"
+    BUTTONS "OK"
+END
+
+ALERT ID RequestErrorAlert ERROR
+BEGIN
+    TITLE "Weather Request Failed"
+    MESSAGE "Unable to load Weather Canada data. Error: ^1\n^2"
+    BUTTONS "OK"
+END
+
+ALERT ID AboutAlert INFORMATION
+BEGIN
+    TITLE "About CanWeather"
+    MESSAGE "Version ^1\n\n2026, Cyril Morales"
+    BUTTONS "OK"
+END
+
+ALERT ID NoticesAlert INFORMATION
+BEGIN
+    TITLE "Third-party Notices"
+    MESSAGE "Weather data and icons: Environment and Climate Change Canada. Basemap: Natural Resources Canada, Canada Base Map - Transportation. Contains information licensed under the Open Government Licence - Canada. Networking: PalmTLS. PNG DEFLATE decoder: puff by Mark Adler."
+    BUTTONS "OK"
+END
+
+ALERT ID WeatherDetailsAlert INFORMATION
+BEGIN
+    TITLE "Weather Details"
+    MESSAGE "^1"
+    BUTTONS "OK"
+END
+
+ICONFAMILY ID AppIcon
+    "icon-mono.bmp" "" "" "icon-color.bmp" TRANSPARENCY 255 0 255
+APPLICATIONICONNAME ID 1000 "CanWeather"
+VERSION ID AppVersionString "0.2.0"
+STRING ID AppVersionString "0.2.0"
