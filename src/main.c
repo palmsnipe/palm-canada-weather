@@ -103,10 +103,11 @@ static Coord ExpandedDisplayHeight(void)
 
 static void ConfigureDynamicInputArea(FormType *formP)
 {
+    WinHandle windowH;
     if (!HasDynamicInputArea()) return;
     FrmSetDIAPolicyAttr(formP, frmDIAPolicyCustom);
-    WinSetConstraintsSize(FrmGetWindowHandle(formP), 160, 240, 240,
-        160, 160, 160);
+    windowH = FrmGetWindowHandle(formP);
+    WinSetConstraintsSize(windowH, 160, 240, 240, 160, 160, 160);
     if (UsesLegacyDynamicInputArea())
         PINSetInputTriggerState(pinInputTriggerEnabled);
 }
@@ -115,8 +116,9 @@ static void SetObjectBounds(FormType *formP, UInt16 id, Coord x, Coord y,
                             Coord width, Coord height)
 {
     RectangleType bounds;
+    UInt16 index = FrmGetObjectIndex(formP, id);
     RctSetRectangle(&bounds, x, y, width, height);
-    FrmSetObjectBounds(formP, FrmGetObjectIndex(formP, id), &bounds);
+    FrmSetObjectBounds(formP, index, &bounds);
 }
 
 static void LayoutForm(AppState *stateP)
@@ -125,10 +127,12 @@ static void LayoutForm(AppState *stateP)
     Coord width, ignoredHeight;
     Coord height = ExpandedDisplayHeight();
     RectangleType formBounds;
+    WinHandle windowH;
     WinGetDisplayExtent(&width, &ignoredHeight);
     if (width < 160) width = 160;
     RctSetRectangle(&formBounds, 0, 0, width, height);
-    WinSetWindowBounds(FrmGetWindowHandle(formP), &formBounds);
+    windowH = FrmGetWindowHandle(formP);
+    WinSetWindowBounds(windowH, &formBounds);
     if (stateP->view == canWeatherViewCurrent) {
         SetObjectBounds(formP, CurrentGadget, 3, 18, width - 6,
                         height - 21);
@@ -236,10 +240,12 @@ static void CloseLibraries(AppState *stateP)
 static void UpdateRadarControls(AppState *stateP, Boolean draw)
 {
     FormType *formP = FrmGetActiveForm();
-    ControlType *sliderP = (ControlType *)FrmGetObjectPtr(formP,
-        FrmGetObjectIndex(formP, RadarTimeSlider));
-    ControlType *buttonP = (ControlType *)FrmGetObjectPtr(formP,
-        FrmGetObjectIndex(formP, RadarPlayButton));
+    UInt16 sliderIndex = FrmGetObjectIndex(formP, RadarTimeSlider);
+    UInt16 buttonIndex = FrmGetObjectIndex(formP, RadarPlayButton);
+    ControlType *sliderP =
+        (ControlType *)FrmGetObjectPtr(formP, sliderIndex);
+    ControlType *buttonP =
+        (ControlType *)FrmGetObjectPtr(formP, buttonIndex);
     UInt16 minimum = 0;
     UInt16 maximum = RADAR_FRAME_COUNT - 1;
     UInt16 pageSize = 1;
@@ -256,13 +262,15 @@ static void UpdateRadarControls(AppState *stateP, Boolean draw)
         Int16 row;
         CtlDrawControl(sliderP);
         CtlDrawControl(buttonP);
-        FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarPlayButton),
-                           &bounds);
+        FrmGetObjectBounds(formP, buttonIndex, &bounds);
         centerX = bounds.topLeft.x + bounds.extent.x / 2;
         centerY = bounds.topLeft.y + bounds.extent.y / 2;
         black.index = 0;
         black.r = black.g = black.b = 0;
-        oldColor = WinSetForeColor(WinRGBToIndex(&black));
+        {
+            IndexedColorType index = WinRGBToIndex(&black);
+            oldColor = WinSetForeColor(index);
+        }
         if (stateP->radarPlaying) {
             RctSetRectangle(&bar, centerX - 4, centerY - 4, 3, 9);
             WinDrawRectangle(&bar, 0);
@@ -280,12 +288,13 @@ static void UpdateRadarControls(AppState *stateP, Boolean draw)
 static void RedrawRadarView(AppState *stateP)
 {
     FormType *formP;
+    UInt16 gadgetIndex;
     RectangleType bounds;
     CanWeatherRadarImage *imageP;
     if (stateP->view != canWeatherViewRadar) return;
     formP = FrmGetActiveForm();
-    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarGadget),
-                       &bounds);
+    gadgetIndex = FrmGetObjectIndex(formP, RadarGadget);
+    FrmGetObjectBounds(formP, gadgetIndex, &bounds);
     imageP = stateP->radarFrames[stateP->radarFrame];
     if (!stateP->loading && imageP != 0 &&
         stateP->radarDisplayedImageP == imageP) {
@@ -382,10 +391,12 @@ static UInt32 UtcNow(void)
     UInt32 now = TimGetSeconds();
     UInt32 romVersion = 0;
     FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion);
-    if (romVersion >= sysMakeROMVersion(4, 0, 0, sysROMStageRelease, 0))
-        now = TimTimeZoneToUTC(now,
-            (Int16)PrefGetPreference(prefTimeZone),
-            (Int16)PrefGetPreference(prefDaylightSavingAdjustment));
+    if (romVersion >= sysMakeROMVersion(4, 0, 0, sysROMStageRelease, 0)) {
+        Int16 timeZone = (Int16)PrefGetPreference(prefTimeZone);
+        Int16 daylight =
+            (Int16)PrefGetPreference(prefDaylightSavingAdjustment);
+        now = TimTimeZoneToUTC(now, timeZone, daylight);
+    }
     return now;
 }
 
@@ -644,13 +655,13 @@ static void AdvanceWeatherRequest(AppState *stateP)
         if (stateP->requestKind == canWeatherRequestRadar ||
             stateP->requestKind == canWeatherRequestBaseMap) {
             FormType *formP = FrmGetActiveForm();
+            UInt16 gadgetIndex = FrmGetObjectIndex(formP, RadarGadget);
             RectangleType bounds;
             Coord width;
             Coord height;
             UInt32 romVersion = 0;
             Boolean legacyRadar = false;
-            FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, RadarGadget),
-                               &bounds);
+            FrmGetObjectBounds(formP, gadgetIndex, &bounds);
             width = bounds.extent.x;
             height = bounds.extent.y - 27;
             if (stateP->requestKind == canWeatherRequestRadar &&
@@ -863,12 +874,11 @@ static void ShowWeatherDetails(const CanWeatherData *weatherP)
 
 static void InitializeCityView(AppState *stateP)
 {
-    FieldType *fieldP = (FieldType *)FrmGetObjectPtr(
-        FrmGetActiveForm(), FrmGetObjectIndex(FrmGetActiveForm(),
-        CitySearchField));
-    ListType *listP = (ListType *)FrmGetObjectPtr(
-        FrmGetActiveForm(), FrmGetObjectIndex(FrmGetActiveForm(),
-        CityResultsList));
+    FormType *formP = FrmGetActiveForm();
+    UInt16 fieldIndex = FrmGetObjectIndex(formP, CitySearchField);
+    UInt16 listIndex = FrmGetObjectIndex(formP, CityResultsList);
+    FieldType *fieldP = (FieldType *)FrmGetObjectPtr(formP, fieldIndex);
+    ListType *listP = (ListType *)FrmGetObjectPtr(formP, listIndex);
     if (FldGetTextHandle(fieldP) == 0) {
         MemHandle fieldH = MemHandleNew(32);
         if (fieldH != 0) {
@@ -985,6 +995,8 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
 {
     FormType *formP;
     if ((UInt16)eventP->eType == winDisplayChangedEvent) {
+        FormType *activeFormP = FrmGetActiveForm();
+        UInt16 radarIndex = FrmGetObjectIndex(activeFormP, RadarGadget);
         Coord oldRadarHeight = 0;
         Coord newRadarHeight = 0;
         Boolean radarSizeChanged = false;
@@ -996,14 +1008,12 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
         if (HasDynamicInputArea())
             stateP->diaState = PINGetInputAreaState();
         if (stateP->view == canWeatherViewRadar) {
-            FrmGetObjectBounds(FrmGetActiveForm(), FrmGetObjectIndex(
-                FrmGetActiveForm(), RadarGadget), &radarBounds);
+            FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
             oldRadarHeight = radarBounds.extent.y;
         }
         LayoutForm(stateP);
         if (stateP->view == canWeatherViewRadar) {
-            FrmGetObjectBounds(FrmGetActiveForm(), FrmGetObjectIndex(
-                FrmGetActiveForm(), RadarGadget), &radarBounds);
+            FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
             newRadarHeight = radarBounds.extent.y;
             radarSizeChanged = oldRadarHeight != newRadarHeight;
             if (radarSizeChanged) {
@@ -1015,7 +1025,7 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
         if (stateP->view == canWeatherViewForecast)
             CanWeatherUpdateForecastScrollBar(&stateP->weather,
                                               &stateP->forecastOffset);
-        FrmDrawForm(FrmGetActiveForm());
+        FrmDrawForm(activeFormP);
         if (stateP->view == canWeatherViewRadar) {
             UpdateRadarControls(stateP, true);
             if (radarSizeChanged)
@@ -1225,7 +1235,10 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
         return error;
     }
     RegisterResizeNotification(stateP);
-    FrmSetActiveForm(FrmGetFormPtr(MainForm));
+    {
+        FormType *formP = FrmGetFormPtr(MainForm);
+        FrmSetActiveForm(formP);
+    }
     OpenActiveForm(stateP);
     EventLoop(stateP);
     CancelWeatherRequest(stateP);

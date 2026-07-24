@@ -1,0 +1,116 @@
+name: Build CanWeather
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  PALM_TOOLCHAIN_ROOT: /opt/palm-toolchain
+  PALM_TOOLCHAIN_PREFIX: /opt/palm-toolchain/.toolchain/prefix
+  PALM_TOOLCHAIN_IMAGE: ghcr.io/palmsnipe/palm-toolchain-sdk@sha256:2c441bfa432785cf90e34fb5f4efe241c07a9e3666ee475119d856f96db3299f
+  PALM_TLS_REF: 558ebf4209991b4fcbc7881d2f40d1723dbd1446
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/palmsnipe/palm-toolchain-sdk@sha256:2c441bfa432785cf90e34fb5f4efe241c07a9e3666ee475119d856f96db3299f
+      credentials:
+        username: palmsnipe
+        password: ${{ secrets.PALM_TOOLCHAIN_REGISTRY_TOKEN }}
+
+    steps:
+      - name: Check out CanWeather
+        uses: actions/checkout@v6
+
+      - name: Check out pinned PalmTLS
+        uses: actions/checkout@v6
+        with:
+          repository: palmsnipe/palm-tls
+          ref: ${{ env.PALM_TLS_REF }}
+          path: .dependencies/palm-tls
+
+      - name: Trust checked-out sources
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/.dependencies/palm-tls"
+
+      - name: Install application build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            imagemagick librsvg2-bin python3 python3-pil
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Verify release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          app_version="$(sed -n 's/^APP_VERSION := //p' app.mk)"
+          if [[ "$tag_version" != "$app_version" ]]; then
+            echo "Tag version $tag_version does not match app version $app_version." >&2
+            exit 1
+          fi
+
+      - name: Verify toolchain
+        run: make -C "$PALM_TOOLCHAIN_ROOT" check
+
+      - name: Build and test CanWeather
+        env:
+          PALM_TLS_ROOT: ${{ github.workspace }}/.dependencies/palm-tls
+        run: |
+          make BUILD_PALM_TLS=0 test
+          make BUILD_PALM_TLS=0 release
+
+      - name: Upload release PRC
+        uses: actions/upload-artifact@v7
+        with:
+          name: canweather-${{ github.sha }}
+          path: build/release/CanWeather.prc
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified build
+        uses: actions/download-artifact@v7
+        with:
+          name: canweather-${{ github.sha }}
+          path: release-assets
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="$(mktemp)"
+          {
+            echo "CanWeather ${version}"
+            echo
+            echo "Install the PalmTLS Modern library for your device first, then install CanWeather.prc."
+            echo
+            echo "This is a draft release. Review the application and release notes before publishing it."
+          } >"$notes"
+
+          gh release create "$GITHUB_REF_NAME" \
+            release-assets/CanWeather.prc \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "CanWeather ${version}" \
+            --notes-file "$notes"

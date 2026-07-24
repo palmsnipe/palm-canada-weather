@@ -31,16 +31,17 @@ static Boolean ContainsCaseless(const UInt8 *textP, UInt16 textLength,
 
 void CanWeatherSetCityStatus(const Char *textP)
 {
-    FrmCopyLabel(FrmGetActiveForm(), CityStatusLabel, textP);
+    FormType *formP = FrmGetActiveForm();
+    FrmCopyLabel(formP, CityStatusLabel, textP);
 }
 
 void CanWeatherSearchCities(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
-    FieldType *fieldP = (FieldType *)FrmGetObjectPtr(formP,
-        FrmGetObjectIndex(formP, CitySearchField));
-    ListType *listP = (ListType *)FrmGetObjectPtr(formP,
-        FrmGetObjectIndex(formP, CityResultsList));
+    UInt16 fieldIndex = FrmGetObjectIndex(formP, CitySearchField);
+    UInt16 listIndex = FrmGetObjectIndex(formP, CityResultsList);
+    FieldType *fieldP = (FieldType *)FrmGetObjectPtr(formP, fieldIndex);
+    ListType *listP = (ListType *)FrmGetObjectPtr(formP, listIndex);
     const Char *queryP = FldGetTextPtr(fieldP);
     MemHandle catalogH;
     const UInt8 *dataP;
@@ -133,8 +134,9 @@ void CanWeatherLoadCityPreference(AppState *stateP)
 
 Boolean CanWeatherUseSelectedCity(AppState *stateP)
 {
-    ListType *listP = (ListType *)FrmGetObjectPtr(FrmGetActiveForm(),
-        FrmGetObjectIndex(FrmGetActiveForm(), CityResultsList));
+    FormType *formP = FrmGetActiveForm();
+    UInt16 listIndex = FrmGetObjectIndex(formP, CityResultsList);
+    ListType *listP = (ListType *)FrmGetObjectPtr(formP, listIndex);
     Int16 selection = LstGetSelection(listP);
     if (selection == noListSelection || selection < 0 ||
         (UInt16)selection >= stateP->cityResultCount) {

@@ -12,6 +12,7 @@ TLS_LIB := $(PALM_TLS_ROOT)/library
 HTTP_COMPONENT := $(PALM_TLS_ROOT)/components/http
 TLS_PROFILE ?= modern
 TLS_ARCH ?= 68K
+BUILD_PALM_TLS ?= 1
 ifeq ($(filter full modern tls13,$(TLS_PROFILE)),)
 $(error Unknown TLS_PROFILE '$(TLS_PROFILE)'; choose full, modern, or tls13)
 endif
@@ -78,14 +79,21 @@ prerequisites:
 	@command -v $(MAGICK) >/dev/null || { echo "ImageMagick is required." >&2; exit 1; }
 
 dependencies: prerequisites
+ifeq ($(BUILD_PALM_TLS),1)
 	@$(MAKE) -C $(PALM_TLS_ROOT) bootstrap
 	@$(MAKE) -C $(TLS_LIB) TLS_PROFILE=$(TLS_PROFILE) test-prc
+else
+	@echo "Using PalmTLS source without rebuilding its installable libraries."
+endif
 
 debug: dependencies
 	@$(MAKE) PROFILE=debug $(ROOT)/build/debug/$(APP_ID).prc
 
 release: dependencies
 	@$(MAKE) PROFILE=release $(ROOT)/build/release/$(APP_ID).prc
+	node $(TOOLCHAIN_ROOT)/tools/validate-prc.mjs \
+		$(ROOT)/build/release/$(APP_ID).prc \
+		'$(APP_NAME)' $(APP_TYPE) $(APP_CREATOR)
 
 $(BUILD_DIR):
 	@mkdir -p $@

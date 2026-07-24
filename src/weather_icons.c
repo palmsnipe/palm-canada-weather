@@ -120,7 +120,10 @@ void CanWeatherDrawIcon(UInt16 base, UInt16 code, Coord x, Coord y)
                 color.r = (UInt8)((red << 3) | (red >> 2));
                 color.g = (UInt8)((green << 2) | (green >> 4));
                 color.b = (UInt8)((blue << 3) | (blue >> 2));
-                WinSetForeColor(WinRGBToIndex(&color));
+                {
+                    IndexedColorType index = WinRGBToIndex(&color);
+                    WinSetForeColor(index);
+                }
                 previousValue = value;
             }
             if (runEnd == column + 1)

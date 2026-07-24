@@ -45,9 +45,9 @@ static UInt16 ForecastRowsForBounds(const RectangleType *boundsP)
 static UInt16 ForecastVisibleRows(void)
 {
     FormType *formP = FrmGetActiveForm();
+    UInt16 gadgetIndex = FrmGetObjectIndex(formP, ForecastGadget);
     RectangleType bounds;
-    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, ForecastGadget),
-                       &bounds);
+    FrmGetObjectBounds(formP, gadgetIndex, &bounds);
     return ForecastRowsForBounds(&bounds);
 }
 
@@ -58,13 +58,14 @@ void CanWeatherUpdateForecastScrollBar(const CanWeatherData *weatherP,
     ScrollBarType *barP;
     UInt16 visible;
     UInt16 maximum;
+    UInt16 barIndex;
     formP = FrmGetActiveForm();
     visible = ForecastVisibleRows();
     maximum = weatherP->forecastCount > visible
         ? weatherP->forecastCount - visible : 0;
     if (*offsetP > maximum) *offsetP = maximum;
-    barP = (ScrollBarType *)FrmGetObjectPtr(formP,
-        FrmGetObjectIndex(formP, ForecastScrollBar));
+    barIndex = FrmGetObjectIndex(formP, ForecastScrollBar);
+    barP = (ScrollBarType *)FrmGetObjectPtr(formP, barIndex);
     SclSetScrollBar(barP, *offsetP, 0, maximum, visible);
 }
 
@@ -129,6 +130,7 @@ void CanWeatherScrollForecastTo(const CanWeatherData *weatherP,
                                 UInt16 *offsetP, Int16 requestedOffset)
 {
     FormType *formP = FrmGetActiveForm();
+    UInt16 gadgetIndex = FrmGetObjectIndex(formP, ForecastGadget);
     RectangleType bounds;
     RectangleType scrollBounds;
     RectangleType vacatedBounds;
@@ -136,8 +138,7 @@ void CanWeatherScrollForecastTo(const CanWeatherData *weatherP,
     UInt16 visible;
     UInt16 maximum;
     Coord rowHeight;
-    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, ForecastGadget),
-                       &bounds);
+    FrmGetObjectBounds(formP, gadgetIndex, &bounds);
     visible = ForecastRowsForBounds(&bounds);
     maximum = weatherP->forecastCount > visible
         ? weatherP->forecastCount - visible : 0;

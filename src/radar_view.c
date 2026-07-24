@@ -19,11 +19,12 @@ static void FormatTimestamp(Char *timestampP, UInt32 frameTime,
     } else {
         FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion);
         if (romVersion >= sysMakeROMVersion(4, 0, 0,
-            sysROMStageRelease, 0))
-            localTime = TimUTCToTimeZone(frameTime,
-                (Int16)PrefGetPreference(prefTimeZone),
-                (Int16)PrefGetPreference(prefDaylightSavingAdjustment));
-        else {
+            sysROMStageRelease, 0)) {
+            Int16 timeZone = (Int16)PrefGetPreference(prefTimeZone);
+            Int16 daylight =
+                (Int16)PrefGetPreference(prefDaylightSavingAdjustment);
+            localTime = TimUTCToTimeZone(frameTime, timeZone, daylight);
+        } else {
             UInt32 minutesWest = PrefGetPreference(prefMinutesWestOfGMT);
             if (minutesWest < 24UL * 60UL)
                 localTime -= minutesWest * 60UL;
@@ -44,7 +45,10 @@ static void DrawMarker(Coord centerX, Coord centerY)
     RGBColorType black;
     black.index = 0;
     black.r = black.g = black.b = 0;
-    oldColor = WinSetForeColor(WinRGBToIndex(&black));
+    {
+        IndexedColorType index = WinRGBToIndex(&black);
+        oldColor = WinSetForeColor(index);
+    }
     WinDrawLine(centerX - 5, centerY, centerX - 2, centerY);
     WinDrawLine(centerX + 2, centerY, centerX + 5, centerY);
     WinDrawLine(centerX, centerY - 5, centerX, centerY - 2);

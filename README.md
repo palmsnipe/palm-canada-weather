@@ -74,6 +74,23 @@ Generated files remain under the ignored `build/` directory. `make clean`
 removes them. The source weather artwork and generated city catalogue required
 for an offline build are committed to the repository.
 
+## Automated builds and releases
+
+The GitHub Actions workflow builds and tests CanWeather on pushes to `main` and
+on manual runs. It uses the pinned Palm toolchain container and checks out the
+exact PalmTLS revision recorded in the workflow. Every successful run provides
+`CanWeather.prc` as a downloadable workflow artifact for 30 days.
+PalmTLS itself is not rebuilt by this workflow because its own repository
+already builds and validates the installable library variants.
+
+Tags matching the version in `app.mk` create a draft GitHub release containing
+the release PRC. For example, version `0.1.0` is released by pushing tag
+`v0.1.0`. Review and publish the draft from GitHub after testing the PRC.
+
+Because the toolchain container includes the user-supplied Palm OS SDK, the
+repository needs a `PALM_TOOLCHAIN_REGISTRY_TOKEN` Actions secret with read
+access to the private `ghcr.io/palmsnipe/palm-toolchain-sdk` package.
+
 ## Install
 
 Install exactly one PalmTLS Modern variant appropriate for the device:

@@ -67,7 +67,7 @@ END
 ALERT ID AboutAlert INFORMATION
 BEGIN
     TITLE "About CanWeather"
-    MESSAGE "Version ^1\n\n2026, Cyril Morales"
+    MESSAGE "Version ^1\n\nCopyright 2026 Cyril Morales\nGPLv3 or later. No warranty."
     BUTTONS "OK"
 END
 
@@ -88,5 +88,5 @@ END
 ICONFAMILY ID AppIcon
     "icon-mono.bmp" "" "" "icon-color.bmp" TRANSPARENCY 255 0 255
 APPLICATIONICONNAME ID 1000 "CanWeather"
-VERSION ID AppVersionString "0.2.0"
-STRING ID AppVersionString "0.2.0"
+VERSION ID AppVersionString "0.1.0"
+STRING ID AppVersionString "0.1.0"

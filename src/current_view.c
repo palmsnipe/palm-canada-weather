@@ -118,7 +118,10 @@ static void SetGraphColor(UInt8 red, UInt8 green, UInt8 blue)
     color.r = red;
     color.g = green;
     color.b = blue;
-    WinSetForeColor(WinRGBToIndex(&color));
+    {
+        IndexedColorType index = WinRGBToIndex(&color);
+        WinSetForeColor(index);
+    }
 }
 
 static Coord DailyGraphTop(const RectangleType *boundsP, Boolean hasAlert)
