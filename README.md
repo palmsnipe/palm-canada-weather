@@ -11,6 +11,17 @@ one hour. The application decodes PNG images directly with Mark Adler's small
 `puff` DEFLATE implementation and supports classic 160x160 displays as well as
 high-density Palm OS 5 devices with a dynamic input area.
 
+## Screenshots
+
+| Current conditions | Weekly forecast |
+| --- | --- |
+| ![Current conditions in Toronto](docs/screenshots/current-conditions.png) | ![Weekly weather forecast](docs/screenshots/weekly-forecast.png) |
+| Radar | City selection |
+| ![Animated radar view](docs/screenshots/radar.png) | ![Searchable Canadian city list](docs/screenshots/city-selection.png) |
+
+Captured in CloudpilotEmu with a Tungsten E3 ROM. Weather and radar content is
+representative.
+
 ## Repository layout
 
 - `src/`: application, networking, weather parsing, radar decoding, and views
