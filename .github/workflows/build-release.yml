@@ -16,7 +16,8 @@ env:
   PALM_TOOLCHAIN_ROOT: /opt/palm-toolchain
   PALM_TOOLCHAIN_PREFIX: /opt/palm-toolchain/.toolchain/prefix
   PALM_TOOLCHAIN_IMAGE: ghcr.io/palmsnipe/palm-toolchain-sdk@sha256:2c441bfa432785cf90e34fb5f4efe241c07a9e3666ee475119d856f96db3299f
-  PALM_TLS_REF: 558ebf4209991b4fcbc7881d2f40d1723dbd1446
+  PALM_TLS_VERSION: 0.1.0
+  PALM_TLS_REF: 06dd2844768ce3f8eeb2793d2ae3a19719e70237
 
 jobs:
   build:
@@ -93,6 +94,22 @@ jobs:
           name: canweather-${{ github.sha }}
           path: release-assets
 
+      - name: Download PalmTLS Modern libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v${PALM_TLS_VERSION}" \
+            --repo palmsnipe/palm-tls \
+            --pattern PalmTLS68K-Modern.prc \
+            --pattern PalmTLSArm-Modern.prc \
+            --dir release-assets
+
+      - name: Verify PalmTLS libraries
+        working-directory: release-assets
+        run: |
+          echo "f320546a89acf71c056f6af5bd494f32c3509632ab257f85bb125573d0074e74  PalmTLS68K-Modern.prc" | sha256sum --check -
+          echo "030f12eeee8b2a6de00d5d46adf0e2644a0cde9a37458728a18b0ebe6e587593  PalmTLSArm-Modern.prc" | sha256sum --check -
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,13 +119,20 @@ jobs:
           {
             echo "CanWeather ${version}"
             echo
-            echo "Install the PalmTLS Modern library for your device first, then install CanWeather.prc."
+            echo "Install exactly one PalmTLS ${PALM_TLS_VERSION} Modern library for your device, then install CanWeather.prc:"
+            echo
+            echo "- PalmTLS68K-Modern.prc for 68K devices"
+            echo "- PalmTLSArm-Modern.prc for ARM Palm OS 5 devices"
+            echo
+            echo "PalmTLS is distributed under GPL-3.0-or-later and incorporates wolfSSL. Its corresponding source, license information, and build instructions are available from the [PalmTLS v${PALM_TLS_VERSION} release](https://github.com/palmsnipe/palm-tls/releases/tag/v${PALM_TLS_VERSION})."
+            echo
+            echo "CanWeather corresponding source: https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_REF_NAME}"
             echo
             echo "This is a draft release. Review the application and release notes before publishing it."
           } >"$notes"
 
           gh release create "$GITHUB_REF_NAME" \
-            release-assets/CanWeather.prc \
+            release-assets/*.prc \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --draft \

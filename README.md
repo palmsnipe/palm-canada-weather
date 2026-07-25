@@ -84,8 +84,9 @@ PalmTLS itself is not rebuilt by this workflow because its own repository
 already builds and validates the installable library variants.
 
 Tags matching the version in `app.mk` create a draft GitHub release containing
-the release PRC. For example, version `0.1.0` is released by pushing tag
-`v0.1.0`. Review and publish the draft from GitHub after testing the PRC.
+the release PRC and the checksum-verified PalmTLS Modern libraries for 68K and
+ARM devices. For example, version `0.1.0` is released by pushing tag `v0.1.0`.
+Review and publish the draft from GitHub after testing the PRCs.
 
 Because the toolchain container includes the user-supplied Palm OS SDK, the
 repository needs a `PALM_TOOLCHAIN_REGISTRY_TOKEN` Actions secret with read
@@ -93,17 +94,18 @@ access to the private `ghcr.io/palmsnipe/palm-toolchain-sdk` package.
 
 ## Install
 
-Install exactly one PalmTLS Modern variant appropriate for the device:
+Download a GitHub release and install exactly one PalmTLS Modern variant
+appropriate for the device:
 
 ```text
-../palm-tls/library/build/palm/PalmTLS68K-Modern.prc
-../palm-tls/library/build/palm/PalmTLSArm-Modern.prc
+PalmTLS68K-Modern.prc  (68K devices)
+PalmTLSArm-Modern.prc  (ARM Palm OS 5 devices)
 ```
 
 Then install:
 
 ```text
-build/release/CanWeather.prc
+CanWeather.prc
 ```
 
 HTTP parsing is compiled directly into CanWeather, so there is no additional
