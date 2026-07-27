@@ -146,16 +146,30 @@ static void SetTlsFailure(CanWeatherHttpJob *jobP, Err error,
         (netError != errNone ? (Err)netError : (Err)tlsError);
 }
 
-static void CloseTls(CanWeatherHttpJob *jobP, Boolean cancel)
+static Boolean CloseTlsSession(UInt16 tlsRefNum, UInt32 sessionId,
+                               Boolean cancel)
 {
     PalmTlsSessionIoResult result;
-    if (jobP->sessionId == 0) return;
+    Err error;
+    if (sessionId == 0) return true;
     MemSet(&result, sizeof(result), 0);
     result.structSize = sizeof(result);
-    if (cancel || !jobP->tlsOpen)
-        PalmTlsLibSessionCancel(jobP->tlsRefNum, jobP->sessionId, &result);
+    if (cancel)
+        error = PalmTlsLibSessionCancel(tlsRefNum, sessionId, &result);
     else
-        PalmTlsLibSessionClose(jobP->tlsRefNum, jobP->sessionId, &result);
+        error = PalmTlsLibSessionClose(tlsRefNum, sessionId, &result);
+    if (error == errNone &&
+        ((!cancel && result.status == palmTlsStatusOk) ||
+         (cancel && result.status == palmTlsStatusCancelled)))
+        return true;
+    return PalmTlsLibPurgeCache(tlsRefNum) == errNone;
+}
+
+static void CloseTls(CanWeatherHttpJob *jobP, Boolean cancel)
+{
+    if (jobP->sessionId == 0) return;
+    CloseTlsSession(jobP->tlsRefNum, jobP->sessionId,
+                    cancel || !jobP->tlsOpen);
     jobP->sessionId = 0;
     jobP->tlsOpen = false;
 }
@@ -177,19 +191,13 @@ static void ReleaseTransport(CanWeatherHttpJob *jobP, Boolean cancel)
 void CanWeatherHttpCloseConnection(CanWeatherHttpConnection **connectionPP)
 {
     CanWeatherHttpConnection *connectionP;
-    PalmTlsSessionIoResult result;
     Err error = errNone;
     Int32 timeoutTicks;
     if (connectionPP == 0 || *connectionPP == 0) return;
     connectionP = *connectionPP;
     timeoutTicks = (Int32)SysTicksPerSecond() / 2;
     if (timeoutTicks < 1) timeoutTicks = 1;
-    if (connectionP->sessionId != 0) {
-        MemSet(&result, sizeof(result), 0);
-        result.structSize = sizeof(result);
-        PalmTlsLibSessionClose(connectionP->tlsRefNum,
-            connectionP->sessionId, &result);
-    }
+    CloseTlsSession(connectionP->tlsRefNum, connectionP->sessionId, false);
     if (connectionP->socket >= 0)
         NetLibSocketClose(connectionP->netRefNum, connectionP->socket,
                           timeoutTicks, &error);
@@ -297,11 +305,11 @@ static UInt16 RetryFreshConnection(CanWeatherHttpJob *jobP)
     jobP->sink.overflow = false;
     jobP->resultP->bodyP[0] = '\0';
     jobP->resultP->status = canWeatherHttpOk;
-    jobP->resultP->tlsStatus = 0;
-    jobP->resultP->phase = 0;
-    jobP->resultP->tlsError = 0;
-    jobP->resultP->netError = 0;
-    jobP->resultP->error = errNone;
+    /*
+     * Keep the first-attempt diagnostics until the retry either succeeds or
+     * replaces them with a terminal failure. This preserves the initiating
+     * TLS/NetLib evidence when bringing up the fresh transport itself fails.
+     */
     MemSet(&jobP->parser, sizeof(jobP->parser), 0);
     return BeginFreshTransport(jobP) ? retryStarted : retryFailed;
 }
