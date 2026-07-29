@@ -58,6 +58,7 @@ static Boolean SupportsOrientation(void)
 static void EnableOrientationSupport(AppState *stateP)
 {
     if (!SupportsOrientation()) return;
+    stateP->orientation = SysGetOrientation();
     stateP->orientationTriggerState = SysGetOrientationTriggerState();
     if (stateP->orientationTriggerState != sysOrientationTriggerEnabled) {
         SysSetOrientationTriggerState(sysOrientationTriggerEnabled);
@@ -70,6 +71,14 @@ static void RestoreOrientationSupport(AppState *stateP)
     if (!stateP->orientationTriggerChanged) return;
     SysSetOrientationTriggerState(stateP->orientationTriggerState);
     stateP->orientationTriggerChanged = false;
+}
+
+static void RestoreTrackedOrientation(AppState *stateP)
+{
+    if (!SupportsOrientation() ||
+        SysGetOrientation() == stateP->orientation)
+        return;
+    SysSetOrientation(stateP->orientation);
 }
 
 static Err DisplayResizedNotification(SysNotifyParamType *notifyParamsP)
@@ -996,7 +1005,6 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
         (view == canWeatherViewRadar ? "Radar" :
         (view == canWeatherViewCity ? "Select City" : "CanWeather"));
     FrmSetTitle(formP, titleP);
-    if (HasDynamicInputArea()) PINSetInputAreaState(stateP->diaState);
     LayoutForm(stateP);
     if (view == canWeatherViewCity) InitializeCityView(stateP);
     if (view == canWeatherViewForecast)
@@ -1005,7 +1013,7 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
     if (view == canWeatherViewRadar) InitializeRadarTimeline(stateP);
     SetViewVisible(formP, view, true);
     FrmDrawForm(formP);
-    if (HasDynamicInputArea()) PINSetInputAreaState(stateP->diaState);
+    RestoreTrackedOrientation(stateP);
     if (stateP->fetchPending && view == canWeatherViewCurrent) {
         stateP->fetchPending = false;
         QueueFetch(stateP, canWeatherRequestWeather);
@@ -1059,12 +1067,17 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
         Coord newRadarHeight = 0;
         Boolean radarSizeChanged = false;
         RectangleType radarBounds;
-        /* Opening a menu on the E3 can emit a transient resize notification
-           even though the user did not touch the DIA trigger.  Do not let
-           that temporary state replace the last user-selected form height. */
-        if (stateP->menuActive || MenuGetActiveMenu() != 0) return true;
+        /* Menu presentation can produce a transient resize notification on
+           some devices. Defer it until the menu is gone so a real rotation
+           is never lost and temporary menu geometry is never laid out. */
+        if (stateP->menuActive || MenuGetActiveMenu() != 0) {
+            stateP->displayChangePending = true;
+            return true;
+        }
         if (HasDynamicInputArea())
             stateP->diaState = PINGetInputAreaState();
+        if (SupportsOrientation())
+            stateP->orientation = SysGetOrientation();
         if (stateP->view == canWeatherViewRadar) {
             FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
             oldRadarWidth = radarBounds.extent.x;
@@ -1104,8 +1117,10 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
             OpenActiveForm(stateP);
             return true;
         case winEnterEvent:
-            if (UsesLegacyDynamicInputArea())
+            if (HasDynamicInputArea())
                 PINSetInputTriggerState(pinInputTriggerEnabled);
+            if (SupportsOrientation())
+                SysSetOrientationTriggerState(sysOrientationTriggerEnabled);
             break;
         case ctlSelectEvent:
             if (eventP->data.ctlSelect.controlID ==
@@ -1251,9 +1266,18 @@ static void EventLoop(AppState *stateP)
         }
         if (!SysHandleEvent(&event) && !MenuHandleEvent(0, &event, &error) &&
             !HandleEvent(&event, stateP)) FrmDispatchEvent(&event);
-        if (stateP->menuActive && MenuGetActiveMenu() == 0 &&
-            event.eType != keyDownEvent)
+        if (MenuGetActiveMenu() != 0) {
+            stateP->menuActive = true;
+        } else if (stateP->menuActive && event.eType != keyDownEvent) {
             stateP->menuActive = false;
+            if (stateP->displayChangePending) {
+                EventType displayEvent;
+                stateP->displayChangePending = false;
+                MemSet(&displayEvent, sizeof(displayEvent), 0);
+                displayEvent.eType = winDisplayChangedEvent;
+                EvtAddUniqueEventToQueue(&displayEvent, 0, true);
+            }
+        }
     } while (event.eType != appStopEvent);
 }
 

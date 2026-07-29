@@ -61,9 +61,11 @@ typedef struct AppState {
     Boolean radarDecodeWasPrefetching;
     Boolean radarPlaying;
     UInt16 diaState;
+    UInt16 orientation;
     UInt16 orientationTriggerState;
     Boolean orientationTriggerChanged;
     Boolean menuActive;
+    Boolean displayChangePending;
     UInt16 notifyCardNo;
     LocalID notifyDatabaseId;
     Boolean resizeNotificationRegistered;

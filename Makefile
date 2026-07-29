@@ -35,10 +35,10 @@ CODE := $(BUILD_DIR)/code0001.bin
 PRC := $(BUILD_DIR)/$(APP_ID).prc
 BASE_RO := $(BUILD_DIR)/$(APP_ID)-base.ro
 MAP := $(BUILD_DIR)/$(APP_ID).map
-SOURCES := src/main.c src/current_view.c src/forecast_view.c src/city_search.c \
-	src/weather_icons.c src/radar_view.c src/radar_image.c \
-	src/third_party/puff/puff.c src/canweather_http.c \
-	src/canweather_parser.c src/startup.c
+SOURCES := src/main.c src/canweather_parser.c src/current_view.c \
+	src/forecast_view.c src/city_search.c src/weather_icons.c \
+	src/radar_view.c src/radar_image.c src/third_party/puff/puff.c \
+	src/canweather_http.c src/startup.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES)) \
 	$(BUILD_DIR)/http.o
 DEPS := $(OBJECTS:.o=.d)
