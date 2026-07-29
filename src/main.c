@@ -19,8 +19,7 @@
 #define RADAR_FRAME_SECONDS 360UL
 #define RADAR_PLAY_TICKS 1
 #define RADAR_DECODE_ROWS_PER_STEP 8
-#define MAX_RADAR_IMAGE_WIDTH 234
-#define MAX_RADAR_IMAGE_HEIGHT 174
+#define PRACTICALLY_UNBOUNDED_FORM_EXTENT 4096
 
 static void SwitchView(AppState *stateP, CanWeatherView view);
 static void QueueFetch(AppState *stateP, CanWeatherRequestKind kind);
@@ -116,6 +115,11 @@ static void GetUsableDisplayExtent(Coord *widthP, Coord *heightP)
         UInt32 screenHeight = 0;
         UInt32 density = kDensityLow;
         UInt32 statusVisible = 0;
+        union {
+            UInt32 packed;
+            UInt16 dimensions[2];
+        } statusBounds;
+        statusBounds.packed = 0;
         if (WinScreenGetAttribute(winScreenWidth, &screenWidth) == errNone &&
             WinScreenGetAttribute(winScreenHeight, &screenHeight) == errNone &&
             WinScreenGetAttribute(winScreenDensity, &density) == errNone &&
@@ -130,27 +134,38 @@ static void GetUsableDisplayExtent(Coord *widthP, Coord *heightP)
             Coord expandedHeight =
                 (Coord)(screenHeight * kDensityLow / density);
             if (StatGetAttribute(statAttrBarVisible, &statusVisible) ==
-                    errNone && statusVisible != 0) {
-                if (expandedWidth > expandedHeight && expandedWidth > 14)
-                    expandedWidth -= 14;
-                else if (expandedHeight > 14)
-                    expandedHeight -= 14;
+                    errNone && statusVisible != 0 &&
+                StatGetAttribute(statAttrDimension, &statusBounds.packed) ==
+                    errNone) {
+                Coord barWidth = (Coord)statusBounds.dimensions[0];
+                Coord barHeight = (Coord)statusBounds.dimensions[1];
+                /* The control bar is horizontal in portrait and vertical in
+                   landscape. Its bounds use the active coordinate system. */
+                if (barHeight > barWidth && expandedWidth > barWidth)
+                    expandedWidth -= barWidth;
+                else if (expandedHeight > barHeight)
+                    expandedHeight -= barHeight;
             }
             if (expandedWidth > width) width = expandedWidth;
             if (expandedHeight > height) height = expandedHeight;
         }
     }
-    *widthP = width < 160 ? 160 : width;
-    *heightP = height < 160 ? 160 : height;
+    *widthP = width;
+    *heightP = height;
 }
 
 static void ConfigureDynamicInputArea(FormType *formP)
 {
+    RectangleType designBounds;
     WinHandle windowH;
     if (!HasDynamicInputArea()) return;
     FrmSetDIAPolicyAttr(formP, frmDIAPolicyCustom);
+    FrmGetFormBounds(formP, &designBounds);
     windowH = FrmGetWindowHandle(formP);
-    WinSetConstraintsSize(windowH, 160, 240, 240, 160, 160, 240);
+    WinSetConstraintsSize(windowH, designBounds.extent.y,
+        designBounds.extent.y, PRACTICALLY_UNBOUNDED_FORM_EXTENT,
+        designBounds.extent.x, designBounds.extent.x,
+        PRACTICALLY_UNBOUNDED_FORM_EXTENT);
     if (UsesLegacyDynamicInputArea())
         PINSetInputTriggerState(pinInputTriggerEnabled);
 }
@@ -711,13 +726,9 @@ static void AdvanceWeatherRequest(AppState *stateP)
                     errNone && romVersion < sysMakeROMVersion(5, 0, 0,
                     sysROMStageRelease, 0))
                 legacyRadar = true;
-            /* Bound radar download and decode memory while still filling a
-               240-pixel-wide landscape form. High-density screens scale
-               standard coordinates. */
-            if (width > MAX_RADAR_IMAGE_WIDTH)
-                width = MAX_RADAR_IMAGE_WIDTH;
-            if (height > MAX_RADAR_IMAGE_HEIGHT)
-                height = MAX_RADAR_IMAGE_HEIGHT;
+            /* Fit the live viewport to the decoder's memory budget without
+               assuming a particular screen size or aspect ratio. */
+            CanWeatherConstrainRadarDimensions(&width, &height);
             if (legacyRadar) {
                 width = (width + 1) / 2;
                 height = height / 2;

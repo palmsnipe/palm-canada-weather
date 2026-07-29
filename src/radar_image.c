@@ -9,6 +9,10 @@
 #define RADAR_INFLATE_SEGMENT_SIZE 32760UL
 #define RADAR_MAX_INFLATE_SEGMENTS 8
 #define RADAR_COLOR_CACHE_SIZE 256
+#define RADAR_MAX_PNG_WIDTH 640
+#define RADAR_MAX_PNG_HEIGHT 480
+#define RADAR_MAX_INFLATED_BYTES \
+    (RADAR_MAX_INFLATE_SEGMENTS * RADAR_INFLATE_SEGMENT_SIZE)
 
 struct CanWeatherRadarImage {
     UInt8 *strips[RADAR_MAX_STRIPS];
@@ -180,6 +184,41 @@ void CanWeatherDeleteRadarImage(CanWeatherRadarImage *imageP)
     for (index = 0; index < imageP->stripCount; index++)
         if (imageP->strips[index] != 0) MemPtrFree(imageP->strips[index]);
     MemPtrFree(imageP);
+}
+
+void CanWeatherConstrainRadarDimensions(Coord *widthP, Coord *heightP)
+{
+    UInt16 scalePercent = 100;
+    Coord width;
+    Coord height;
+    if (widthP == 0 || heightP == 0 || *widthP <= 0 || *heightP <= 0)
+        return;
+    width = *widthP;
+    height = *heightP;
+    while (((1UL + (UInt32)width * 4UL) * height >
+                RADAR_MAX_INFLATED_BYTES ||
+            width > RADAR_MAX_PNG_WIDTH ||
+            height > RADAR_MAX_PNG_HEIGHT) &&
+           scalePercent > 1) {
+        scalePercent--;
+        width = (Coord)(((UInt32)*widthP * scalePercent) / 100);
+        height = (Coord)(((UInt32)*heightP * scalePercent) / 100);
+    }
+    if (width == 0) width = 1;
+    if (height == 0) height = 1;
+    *widthP = width;
+    *heightP = height;
+}
+
+void CanWeatherRadarImageExtent(const CanWeatherRadarImage *imageP,
+                                Coord *widthP, Coord *heightP)
+{
+    if (widthP != 0)
+        *widthP = imageP == 0 ? 0 :
+            (Coord)(imageP->width * imageP->drawScale);
+    if (heightP != 0)
+        *heightP = imageP == 0 ? 0 :
+            (Coord)(imageP->height * imageP->drawScale);
 }
 
 void CanWeatherDrawRadarImage(const CanWeatherRadarImage *imageP,
@@ -420,7 +459,9 @@ static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
             if (chunkLength != 13) return false;
             width = ReadBigEndian32(headerP);
             height = ReadBigEndian32(headerP + 4);
-            if (width == 0 || height == 0 || width > 640 || height > 480 ||
+            if (width == 0 || height == 0 ||
+                width > RADAR_MAX_PNG_WIDTH ||
+                height > RADAR_MAX_PNG_HEIGHT ||
                 headerP[8] != 8 ||
                 (headerP[9] != 2 && headerP[9] != 6) ||
                 headerP[10] != 0 || headerP[11] != 0 ||

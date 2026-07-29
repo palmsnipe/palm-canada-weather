@@ -22,6 +22,9 @@ UInt16 CanWeatherStepRadarPngDecode(CanWeatherRadarDecodeJob **jobPP,
     UInt16 rowBudget, CanWeatherRadarImage **imagePP);
 void CanWeatherCancelRadarPngDecode(CanWeatherRadarDecodeJob **jobPP);
 void CanWeatherDeleteRadarImage(CanWeatherRadarImage *imageP);
+void CanWeatherConstrainRadarDimensions(Coord *widthP, Coord *heightP);
+void CanWeatherRadarImageExtent(const CanWeatherRadarImage *imageP,
+                                Coord *widthP, Coord *heightP);
 void CanWeatherDrawRadarImage(const CanWeatherRadarImage *imageP,
                               Coord x, Coord y);
 CanWeatherRadarImage *CanWeatherCompositeRadarImage(

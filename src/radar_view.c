@@ -58,6 +58,22 @@ static void DrawMarker(Coord centerX, Coord centerY)
     WinSetForeColor(oldColor);
 }
 
+static void RadarImageOrigin(const RectangleType *boundsP,
+                             const CanWeatherRadarImage *imageP,
+                             Coord *xP, Coord *yP)
+{
+    Coord imageWidth;
+    Coord imageHeight;
+    Coord viewportHeight = boundsP->extent.y - 27;
+    CanWeatherRadarImageExtent(imageP, &imageWidth, &imageHeight);
+    *xP = boundsP->topLeft.x;
+    *yP = boundsP->topLeft.y + 14;
+    if (imageWidth < boundsP->extent.x)
+        *xP += (boundsP->extent.x - imageWidth) / 2;
+    if (imageHeight < viewportHeight)
+        *yP += (viewportHeight - imageHeight) / 2;
+}
+
 void CanWeatherDrawRadar(const RectangleType *boundsP,
                          const Char *cityP, CanWeatherRadarImage *baseMapP,
                          CanWeatherRadarImage *imageP,
@@ -68,6 +84,8 @@ void CanWeatherDrawRadar(const RectangleType *boundsP,
     Coord imageHeight = boundsP->extent.y - 27;
     Coord centerX = boundsP->topLeft.x + boundsP->extent.x / 2;
     Coord centerY = imageY + imageHeight / 2;
+    Coord imageX;
+    Coord drawnImageY;
     Char timestamp[28];
     WinEraseRectangle(boundsP, 0);
     FntSetFont(boldFont);
@@ -76,10 +94,13 @@ void CanWeatherDrawRadar(const RectangleType *boundsP,
         boundsP->topLeft.y + 1, boundsP->extent.x - 4);
     FntSetFont(stdFont);
     if (baseMapP != 0 && (imageP == 0 ||
-        CanWeatherRadarImageIsTransparent(imageP)))
-        CanWeatherDrawRadarImage(baseMapP, boundsP->topLeft.x, imageY);
+        CanWeatherRadarImageIsTransparent(imageP))) {
+        RadarImageOrigin(boundsP, baseMapP, &imageX, &drawnImageY);
+        CanWeatherDrawRadarImage(baseMapP, imageX, drawnImageY);
+    }
     if (imageP != 0) {
-        CanWeatherDrawRadarImage(imageP, boundsP->topLeft.x, imageY);
+        RadarImageOrigin(boundsP, imageP, &imageX, &drawnImageY);
+        CanWeatherDrawRadarImage(imageP, imageX, drawnImageY);
         DrawMarker(centerX, centerY);
     } else if (!loading) {
         WinDrawChars("Radar unavailable", 17, boundsP->topLeft.x + 18,
@@ -110,10 +131,13 @@ Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
     Coord imageHeight = boundsP->extent.y - 27;
     Coord centerX = boundsP->topLeft.x + boundsP->extent.x / 2;
     Coord centerY = imageY + imageHeight / 2;
+    Coord imageX;
+    Coord drawnImageY;
     RectangleType timestampBounds;
     Char timestamp[28];
+    RadarImageOrigin(boundsP, imageP, &imageX, &drawnImageY);
     if (!CanWeatherDrawRadarDifference(previousP, imageP,
-            boundsP->topLeft.x, imageY))
+            imageX, drawnImageY))
         return false;
     DrawMarker(centerX, centerY);
     RctSetRectangle(&timestampBounds, boundsP->topLeft.x,
