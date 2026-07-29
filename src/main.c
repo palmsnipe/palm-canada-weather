@@ -19,6 +19,8 @@
 #define RADAR_FRAME_SECONDS 360UL
 #define RADAR_PLAY_TICKS 1
 #define RADAR_DECODE_ROWS_PER_STEP 8
+#define MAX_RADAR_IMAGE_WIDTH 234
+#define MAX_RADAR_IMAGE_HEIGHT 174
 
 static void SwitchView(AppState *stateP, CanWeatherView view);
 static void QueueFetch(AppState *stateP, CanWeatherRequestKind kind);
@@ -45,6 +47,30 @@ static Boolean UsesLegacyDynamicInputArea(void)
     UInt32 version = 0;
     return FtrGet(pinCreator, pinFtrAPIVersion, &version) == errNone &&
         version >= pinAPIVersion1_0 && version < pinAPIVersion1_1;
+}
+
+static Boolean SupportsOrientation(void)
+{
+    UInt32 version = 0;
+    return FtrGet(pinCreator, pinFtrAPIVersion, &version) == errNone &&
+        version >= pinAPIVersion1_1;
+}
+
+static void EnableOrientationSupport(AppState *stateP)
+{
+    if (!SupportsOrientation()) return;
+    stateP->orientationTriggerState = SysGetOrientationTriggerState();
+    if (stateP->orientationTriggerState != sysOrientationTriggerEnabled) {
+        SysSetOrientationTriggerState(sysOrientationTriggerEnabled);
+        stateP->orientationTriggerChanged = true;
+    }
+}
+
+static void RestoreOrientationSupport(AppState *stateP)
+{
+    if (!stateP->orientationTriggerChanged) return;
+    SysSetOrientationTriggerState(stateP->orientationTriggerState);
+    stateP->orientationTriggerChanged = false;
 }
 
 static Err DisplayResizedNotification(SysNotifyParamType *notifyParamsP)
@@ -79,26 +105,43 @@ static void UnregisterResizeNotification(AppState *stateP)
     stateP->resizeNotificationRegistered = false;
 }
 
-static Coord ExpandedDisplayHeight(void)
+static void GetUsableDisplayExtent(Coord *widthP, Coord *heightP)
 {
-    Coord width, height;
+    Coord width;
+    Coord height;
     WinGetDisplayExtent(&width, &height);
     if (HasDynamicInputArea() &&
         PINGetInputAreaState() == pinInputAreaClosed) {
+        UInt32 screenWidth = 0;
         UInt32 screenHeight = 0;
         UInt32 density = kDensityLow;
         UInt32 statusVisible = 0;
-        if (WinScreenGetAttribute(winScreenHeight, &screenHeight) == errNone &&
+        if (WinScreenGetAttribute(winScreenWidth, &screenWidth) == errNone &&
+            WinScreenGetAttribute(winScreenHeight, &screenHeight) == errNone &&
             WinScreenGetAttribute(winScreenDensity, &density) == errNone &&
             density != 0) {
-            Coord expanded = (Coord)(screenHeight * kDensityLow / density);
+            if (width > height && screenWidth < screenHeight) {
+                UInt32 portraitWidth = screenWidth;
+                screenWidth = screenHeight;
+                screenHeight = portraitWidth;
+            }
+            Coord expandedWidth =
+                (Coord)(screenWidth * kDensityLow / density);
+            Coord expandedHeight =
+                (Coord)(screenHeight * kDensityLow / density);
             if (StatGetAttribute(statAttrBarVisible, &statusVisible) ==
-                    errNone && statusVisible != 0 && expanded > 14)
-                expanded -= 14;
-            if (expanded > height) height = expanded;
+                    errNone && statusVisible != 0) {
+                if (expandedWidth > expandedHeight && expandedWidth > 14)
+                    expandedWidth -= 14;
+                else if (expandedHeight > 14)
+                    expandedHeight -= 14;
+            }
+            if (expandedWidth > width) width = expandedWidth;
+            if (expandedHeight > height) height = expandedHeight;
         }
     }
-    return height < 160 ? 160 : height;
+    *widthP = width < 160 ? 160 : width;
+    *heightP = height < 160 ? 160 : height;
 }
 
 static void ConfigureDynamicInputArea(FormType *formP)
@@ -107,7 +150,7 @@ static void ConfigureDynamicInputArea(FormType *formP)
     if (!HasDynamicInputArea()) return;
     FrmSetDIAPolicyAttr(formP, frmDIAPolicyCustom);
     windowH = FrmGetWindowHandle(formP);
-    WinSetConstraintsSize(windowH, 160, 240, 240, 160, 160, 160);
+    WinSetConstraintsSize(windowH, 160, 240, 240, 160, 160, 240);
     if (UsesLegacyDynamicInputArea())
         PINSetInputTriggerState(pinInputTriggerEnabled);
 }
@@ -124,12 +167,11 @@ static void SetObjectBounds(FormType *formP, UInt16 id, Coord x, Coord y,
 static void LayoutForm(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
-    Coord width, ignoredHeight;
-    Coord height = ExpandedDisplayHeight();
+    Coord width;
+    Coord height;
     RectangleType formBounds;
     WinHandle windowH;
-    WinGetDisplayExtent(&width, &ignoredHeight);
-    if (width < 160) width = 160;
+    GetUsableDisplayExtent(&width, &height);
     RctSetRectangle(&formBounds, 0, 0, width, height);
     windowH = FrmGetWindowHandle(formP);
     WinSetWindowBounds(windowH, &formBounds);
@@ -669,10 +711,13 @@ static void AdvanceWeatherRequest(AppState *stateP)
                     errNone && romVersion < sysMakeROMVersion(5, 0, 0,
                     sysROMStageRelease, 0))
                 legacyRadar = true;
-            /* Keep the RGBA scanline buffer below Palm's 64 KiB heap-chunk
-               limit. High-density screens scale standard coordinates. */
-            if (width > 154) width = 154;
-            if (height > 174) height = 174;
+            /* Bound radar download and decode memory while still filling a
+               240-pixel-wide landscape form. High-density screens scale
+               standard coordinates. */
+            if (width > MAX_RADAR_IMAGE_WIDTH)
+                width = MAX_RADAR_IMAGE_WIDTH;
+            if (height > MAX_RADAR_IMAGE_HEIGHT)
+                height = MAX_RADAR_IMAGE_HEIGHT;
             if (legacyRadar) {
                 width = (width + 1) / 2;
                 height = height / 2;
@@ -997,7 +1042,9 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
     if ((UInt16)eventP->eType == winDisplayChangedEvent) {
         FormType *activeFormP = FrmGetActiveForm();
         UInt16 radarIndex = FrmGetObjectIndex(activeFormP, RadarGadget);
+        Coord oldRadarWidth = 0;
         Coord oldRadarHeight = 0;
+        Coord newRadarWidth = 0;
         Coord newRadarHeight = 0;
         Boolean radarSizeChanged = false;
         RectangleType radarBounds;
@@ -1009,13 +1056,16 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
             stateP->diaState = PINGetInputAreaState();
         if (stateP->view == canWeatherViewRadar) {
             FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
+            oldRadarWidth = radarBounds.extent.x;
             oldRadarHeight = radarBounds.extent.y;
         }
         LayoutForm(stateP);
         if (stateP->view == canWeatherViewRadar) {
             FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
+            newRadarWidth = radarBounds.extent.x;
             newRadarHeight = radarBounds.extent.y;
-            radarSizeChanged = oldRadarHeight != newRadarHeight;
+            radarSizeChanged = oldRadarWidth != newRadarWidth ||
+                oldRadarHeight != newRadarHeight;
             if (radarSizeChanged) {
                 CancelWeatherRequest(stateP);
                 DeleteRadarFrames(stateP);
@@ -1217,6 +1267,7 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
     stateP->view = canWeatherViewCurrent;
     stateP->diaState = HasDynamicInputArea() ? PINGetInputAreaState() :
         pinInputAreaOpen;
+    EnableOrientationSupport(stateP);
     CanWeatherLoadCityPreference(stateP);
     stateP->fetchPending = true;
     error = OpenLibraries(stateP);
@@ -1224,6 +1275,7 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
         StrPrintF(errorText, "%u", (UInt16)error);
         FrmCustomAlert(LibraryMissingAlert, errorText, "", "");
         CloseLibraries(stateP);
+        RestoreOrientationSupport(stateP);
         MemPtrFree(stateP);
         return error;
     }
@@ -1231,6 +1283,7 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
     if (error != errNone) {
         FrmCloseAllForms();
         CloseLibraries(stateP);
+        RestoreOrientationSupport(stateP);
         MemPtrFree(stateP);
         return error;
     }
@@ -1246,6 +1299,7 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
     UnregisterResizeNotification(stateP);
     FrmCloseAllForms();
     CloseLibraries(stateP);
+    RestoreOrientationSupport(stateP);
     MemPtrFree(stateP);
     return errNone;
 }

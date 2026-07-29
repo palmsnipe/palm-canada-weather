@@ -9,6 +9,7 @@ The radar view combines GeoMet radar frames with Natural Resources Canada's
 Canada Base Map – Transportation. It caches and animates eleven frames spanning
 one hour. The application decodes PNG images directly with Mark Adler's small
 `puff` DEFLATE implementation and supports classic 160x160 displays as well as
+dynamic portrait and landscape layouts on devices such as the Palm TX and
 high-density Palm OS 5 devices with a dynamic input area.
 
 ## Screenshots
