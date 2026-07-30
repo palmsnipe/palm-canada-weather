@@ -97,7 +97,7 @@ already builds and validates the installable library variants.
 
 Tags matching the version in `app.mk` create a draft GitHub release containing
 the release PRC and the checksum-verified PalmTLS Modern libraries for 68K and
-ARM devices. For example, version `0.1.1` is released by pushing tag `v0.1.1`.
+ARM devices. For example, version `0.1.2` is released by pushing tag `v0.1.2`.
 Review and publish the draft from GitHub after testing the PRCs.
 
 Because the toolchain container includes the user-supplied Palm OS SDK, the

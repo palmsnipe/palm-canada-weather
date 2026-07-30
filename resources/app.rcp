@@ -88,5 +88,5 @@ END
 ICONFAMILY ID AppIcon
     "icon-mono.bmp" "" "" "icon-color.bmp" TRANSPARENCY 255 0 255
 APPLICATIONICONNAME ID 1000 "CanWeather"
-VERSION ID AppVersionString "0.1.1"
-STRING ID AppVersionString "0.1.1"
+VERSION ID AppVersionString "0.1.2"
+STRING ID AppVersionString "0.1.2"
