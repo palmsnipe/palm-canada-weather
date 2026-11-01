@@ -272,47 +272,6 @@ static UInt8 ImagePixel(const CanWeatherRadarImage *imageP, UInt16 x,
     return (x & 1) ? rowP[x >> 1] & 0x0f : rowP[x >> 1] >> 4;
 }
 
-static void SetImagePixel(CanWeatherRadarImage *imageP, UInt16 x,
-                          UInt16 y, UInt8 color)
-{
-    UInt16 stripIndex = y / RADAR_STRIP_HEIGHT;
-    UInt16 stripRow = y % RADAR_STRIP_HEIGHT;
-    UInt8 *pixelP = imageP->strips[stripIndex] +
-        (UInt32)stripRow * imageP->stripRowBytes[stripIndex] + (x >> 1);
-    if ((x & 1) == 0)
-        *pixelP = (UInt8)((*pixelP & 0x0f) | (color << 4));
-    else
-        *pixelP = (UInt8)((*pixelP & 0xf0) | color);
-}
-
-static CanWeatherRadarImage *CloneRadarImage(
-    const CanWeatherRadarImage *sourceP)
-{
-    CanWeatherRadarImage *resultP;
-    UInt16 stripIndex;
-    resultP = (CanWeatherRadarImage *)MemPtrNew(sizeof(*resultP));
-    if (resultP == 0) return 0;
-    MemMove(resultP, sourceP, sizeof(*resultP));
-    for (stripIndex = 0; stripIndex < RADAR_MAX_STRIPS; stripIndex++)
-        resultP->strips[stripIndex] = 0;
-    for (stripIndex = 0; stripIndex < sourceP->stripCount; stripIndex++) {
-        UInt16 stripHeight = RADAR_STRIP_HEIGHT;
-        UInt32 size;
-        if ((UInt32)(stripIndex + 1) * RADAR_STRIP_HEIGHT > sourceP->height)
-            stripHeight = (UInt16)(sourceP->height -
-                (UInt32)stripIndex * RADAR_STRIP_HEIGHT);
-        size = (UInt32)sourceP->stripRowBytes[stripIndex] * stripHeight;
-        resultP->strips[stripIndex] = (UInt8 *)MemPtrNew(size);
-        if (resultP->strips[stripIndex] == 0) {
-            CanWeatherDeleteRadarImage(resultP);
-            return 0;
-        }
-        MemMove(resultP->strips[stripIndex], sourceP->strips[stripIndex],
-                size);
-    }
-    return resultP;
-}
-
 CanWeatherRadarImage *CanWeatherCompositeRadarImage(
     CanWeatherRadarImage *imageP, const CanWeatherRadarImage *baseMapP)
 {
@@ -341,27 +300,11 @@ CanWeatherRadarImage *CanWeatherCompositeRadarImage(
         imageP->transparent = false;
         return imageP;
     }
-    if (imageP->drawScale == 2 && baseMapP->drawScale == 1 &&
-        imageP->width * 2 == baseMapP->width &&
-        imageP->height * 2 == baseMapP->height) {
-        CanWeatherRadarImage *resultP = CloneRadarImage(baseMapP);
-        UInt16 y;
-        if (resultP == 0) return imageP;
-        for (y = 0; y < imageP->height; y++) {
-            UInt16 x;
-            for (x = 0; x < imageP->width; x++) {
-                UInt8 color = ImagePixel(imageP, x, y);
-                if (color != 0) {
-                    SetImagePixel(resultP, x * 2, y * 2, color);
-                    SetImagePixel(resultP, x * 2 + 1, y * 2, color);
-                    SetImagePixel(resultP, x * 2, y * 2 + 1, color);
-                    SetImagePixel(resultP, x * 2 + 1, y * 2 + 1, color);
-                }
-            }
-        }
-        resultP->transparent = false;
-        return resultP;
-    }
+    /* Legacy devices retain half-resolution precipitation overlays. Share the
+       full-resolution basemap instead of cloning it into every cached frame:
+       eleven expanded frames consume about 60 KiB more heap on an m515,
+       leaving too little workspace for subsequent TLS handshakes. The radar
+       view already draws the shared map behind transparent overlays. */
     return imageP;
 }
 

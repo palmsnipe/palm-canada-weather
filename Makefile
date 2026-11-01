@@ -43,6 +43,7 @@ OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES)) \
 	$(BUILD_DIR)/http.o
 DEPS := $(OBJECTS:.o=.d)
 HOST_TEST := $(ROOT)/build/host/canweather_parser_test
+RADAR_HOST_TEST := $(ROOT)/build/host/radar_image_test
 WEATHER_GIFS := $(wildcard $(ROOT)/resources/weather-canada/*.gif)
 WEATHER_PNGS := $(wildcard $(ROOT)/resources/weather-canada-hd/*.png)
 WEATHER_RCP := $(BUILD_DIR)/weather-icons.rcp
@@ -155,8 +156,17 @@ $(HOST_TEST): tests/test_canweather_parser.c src/canweather_parser.c \
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Isrc \
 		tests/test_canweather_parser.c src/canweather_parser.c -o $@
 
-test-host: $(HOST_TEST)
+$(RADAR_HOST_TEST): tests/test_radar_image.c tests/palm-stubs/PalmOS.h \
+		src/radar_image.c src/radar_image.h src/third_party/puff/puff.c \
+		src/third_party/puff/puff.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Itests/palm-stubs -Isrc \
+		tests/test_radar_image.c src/radar_image.c \
+		src/third_party/puff/puff.c -o $@
+
+test-host: $(HOST_TEST) $(RADAR_HOST_TEST)
 	$(HOST_TEST)
+	$(RADAR_HOST_TEST)
 	python3 tests/test_city_catalog.py
 
 test-prc: debug

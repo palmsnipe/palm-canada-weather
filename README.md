@@ -128,6 +128,29 @@ verification is currently disabled because this experimental PalmTLS profile
 does not include the full modern trust stack. Do not use the application for
 sensitive information.
 
+## Emulator testing
+
+Use a copy of a prepared CloudpilotEmu session and enable native networking.
+For example, with a Palm m515 session and the sibling emulator checkout:
+
+```sh
+cp /path/to/m515-session.img build/m515-test.img
+../cloudpilot-emu/src/cloudpilot/cloudpilot-emu \
+  --net-native --overclock 128 build/m515-test.img
+```
+
+Once `automation-status` reports ready, install the 68K Modern library and
+`build/release/CanWeather.prc`, then run `launch CanWeather`. For an ARM session,
+use `cp-uarm --net-native` and the ARM Modern library instead.
+
+The native 68K CLI's `--speed` accelerates Palm OS timers as well as execution.
+Use `--overclock` (available in the sibling fork's native CLI) for CPU-only
+acceleration, equivalent to the browser emulator's **Overclock** control. Very
+high native speeds can expire networking deadlines before a server responds;
+at `--speed 512`, the radar basemap can time out during the TLS handshake and
+leave only the precipitation overlay visible. Leave `--speed` at its default
+of 1 for networking tests.
+
 ## Refresh bundled data
 
 The normal build is offline. To download the current Environment and Climate
