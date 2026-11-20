@@ -19,6 +19,8 @@ SECTIONS
     } > main
     .text : {
         */build/*/main.o(.text .text.* .rodata .rodata.*)
+        /* Keep the early request cleanup call within the 68000 branch range. */
+        */build/*/radar_image.o(.text.CanWeatherCancelRadarPngDecode)
         */build/*/canweather_http.o(.text .text.* .rodata .rodata.*)
         */build/*/http.o(.text .text.* .rodata .rodata.*)
         *libgcc.a:*(.text .text.* .rodata .rodata.*)

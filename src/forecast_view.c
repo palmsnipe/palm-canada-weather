@@ -77,13 +77,15 @@ static void DrawForecastRow(const RectangleType *boundsP,
     UInt16 index = offset + row;
     Coord rowHeight = boundsP->extent.y / visible;
     Coord y = boundsP->topLeft.y + row * rowHeight;
-    Coord contentOffset = (rowHeight - FORECAST_MIN_ROW_HEIGHT) / 2;
+    Coord contentOffset = 1 + (rowHeight - FORECAST_MIN_ROW_HEIGHT) / 2;
     Coord textX = boundsP->topLeft.x + 23;
     Coord textRight = boundsP->topLeft.x + boundsP->extent.x - 6;
     RectangleType rowBounds;
     const CanWeatherPeriod *periodP;
     Char temperature[16];
     Coord temperatureX;
+    Int16 temperatureLength;
+    Coord titleHeight;
     RctSetRectangle(&rowBounds, boundsP->topLeft.x, y,
                     boundsP->extent.x, rowHeight);
     WinEraseRectangle(&rowBounds, 0);
@@ -95,19 +97,36 @@ static void DrawForecastRow(const RectangleType *boundsP,
     FntSetFont(index == 0 ? boldFont : stdFont);
     StrPrintF(temperature, "%s %d\260", periodP->isHigh ? "H" : "L",
               periodP->temperature);
-    temperatureX = textRight -
-        FntCharsWidth(temperature, (Int16)StrLen(temperature));
+    temperatureLength = (Int16)StrLen(temperature);
+    temperatureX = textRight - FntCharsWidth(temperature, temperatureLength);
+    titleHeight = FntLineHeight();
     DrawTextTruncated(periodP->name, textX, y + contentOffset,
                       temperatureX - textX - 3);
-    WinDrawChars(temperature, (Int16)StrLen(temperature), temperatureX,
+    WinDrawChars(temperature, temperatureLength, temperatureX,
                  y + contentOffset);
     FntSetFont(stdFont);
-    DrawSummary(periodP->summary, textX, y + contentOffset + 11,
+    DrawSummary(periodP->summary, textX, y + contentOffset + titleHeight,
                 textRight - textX);
     WinDrawGrayLine(boundsP->topLeft.x, y + rowHeight - 1,
         boundsP->topLeft.x + boundsP->extent.x - 1,
         y + rowHeight - 1);
     FntSetFont(stdFont);
+}
+
+const CanWeatherPeriod *CanWeatherForecastAtPoint(const CanWeatherData *weatherP,
+    UInt16 offset, Coord x, Coord y)
+{
+    FormType *formP = FrmGetActiveForm();
+    RectangleType bounds;
+    UInt16 visible;
+    UInt16 row;
+    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, ForecastGadget),
+                       &bounds);
+    if (!RctPtInRectangle(x, y, &bounds)) return 0;
+    visible = ForecastRowsForBounds(&bounds);
+    row = (y - bounds.topLeft.y) / (bounds.extent.y / visible);
+    if (row >= visible || offset + row >= weatherP->forecastCount) return 0;
+    return &weatherP->forecasts[offset + row];
 }
 
 void CanWeatherDrawForecast(const RectangleType *boundsP,

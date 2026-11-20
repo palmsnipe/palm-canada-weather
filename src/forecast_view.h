@@ -5,6 +5,9 @@
 
 #include "canweather_parser.h"
 
+const CanWeatherPeriod *CanWeatherForecastAtPoint(const CanWeatherData *weatherP,
+    UInt16 offset, Coord x, Coord y);
+
 void CanWeatherUpdateForecastScrollBar(const CanWeatherData *weatherP,
                                        UInt16 *offsetP);
 void CanWeatherDrawForecast(const RectangleType *boundsP,

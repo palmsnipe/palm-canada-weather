@@ -71,6 +71,10 @@ static void DrawAlertPanel(const Char *alertP, Coord left, Coord top,
     RctSetRectangle(&panel, left, top, right - left, bottom - top);
     WinDrawRectangleFrame(simpleFrame, &panel);
     while (*lineP != '\0' && lineY + lineHeight <= bottom - 1) {
+        if (lineY + 2 * lineHeight > bottom - 1) {
+            DrawTextTruncated(lineP, left + 2, lineY, width);
+            break;
+        }
         lineP = DrawWrappedLine(lineP, left + 2, lineY, width);
         lineY += lineHeight;
     }
@@ -107,8 +111,8 @@ static Coord GraphValueY(Int16 value, Int16 minimum, Int16 maximum,
 {
     Int32 numerator;
     if (maximum <= minimum) return (plotTop + plotBottom) / 2;
-    numerator = (Int32)(value - minimum) * (plotBottom - plotTop);
-    return plotBottom - (Coord)(numerator / (maximum - minimum));
+    numerator = ((Int32)value - minimum) * (plotBottom - plotTop);
+    return plotBottom - (Coord)(numerator / ((Int32)maximum - minimum));
 }
 
 static void SetGraphColor(UInt8 red, UInt8 green, UInt8 blue)
@@ -151,116 +155,90 @@ static void DrawGraphPoint(Coord x, Coord y)
     WinDrawLine(x - 1, y + 3, x + 1, y + 3);
 }
 
+static void DrawCenteredGraphText(const Char *textP, Coord center, Coord y,
+                                  Coord columnWidth)
+{
+    Int16 length = (Int16)StrLen(textP);
+    Coord width = FntCharsWidth(textP, length);
+    if (width > columnWidth) width = columnWidth;
+    WinDrawTruncChars(textP, length, center - width / 2, y, width);
+}
+
 static void DrawDailyGraph(const RectangleType *boundsP,
                            const CanWeatherData *weatherP)
 {
     DailyGraphPoint points[GRAPH_MAX_DAYS];
+    Coord centers[GRAPH_MAX_DAYS];
+    Coord highs[GRAPH_MAX_DAYS];
+    Coord lows[GRAPH_MAX_DAYS];
     UInt16 count = BuildDailyGraph(weatherP, points);
     Coord left = boundsP->topLeft.x + 2;
     Coord right = boundsP->topLeft.x + boundsP->extent.x - 3;
     Coord top = DailyGraphTop(boundsP, weatherP->alertCount != 0);
     Coord bottom = boundsP->topLeft.y + boundsP->extent.y - 2;
-    Coord plotTop = top + 31;
-    Coord plotBottom = bottom - 16;
+    Coord lineHeight = FntLineHeight();
+    Coord highLabelY = top + 3 + lineHeight;
+    Coord lowLabelY = bottom - lineHeight;
+    Coord plotTop = highLabelY + lineHeight + 4;
+    Coord plotBottom = lowLabelY - 4;
+    Coord columnWidth;
     Int16 minimum = 32767;
     Int16 maximum = -32768;
     IndexedColorType previousColor;
-    FontID previousFont;
     UInt16 index;
+
     WinDrawGrayLine(left, top, right, top);
     if (count < 2) {
-        WinDrawChars("Daily highs and lows unavailable", 31, left + 2,
-                     top + 8);
+        const Char *messageP = "Daily highs and lows unavailable";
+        DrawTextTruncated(messageP, left + 2, top + 8, right - left - 2);
         return;
     }
+    columnWidth = (right - left) / count - 2;
     for (index = 0; index < count; index++) {
-        if (points[index].hasHigh) {
-            if (points[index].high < minimum) minimum = points[index].high;
-            if (points[index].high > maximum) maximum = points[index].high;
-        }
-        if (points[index].hasLow) {
-            if (points[index].low < minimum) minimum = points[index].low;
-            if (points[index].low > maximum) maximum = points[index].low;
+        const DailyGraphPoint *pointP = &points[index];
+        if (pointP->high < minimum) minimum = pointP->high;
+        if (pointP->high > maximum) maximum = pointP->high;
+        if (pointP->hasLow) {
+            if (pointP->low < minimum) minimum = pointP->low;
+            if (pointP->low > maximum) maximum = pointP->low;
         }
     }
-    previousFont = FntSetFont(stdFont);
     for (index = 0; index < count; index++) {
-        Coord x = left + (Coord)(((UInt32)(2 * index + 1) *
-                  (right - left)) / (2 * count));
-        Coord textWidth = FntCharsWidth(points[index].day,
-            (Int16)StrLen(points[index].day));
-        WinDrawChars(points[index].day, (Int16)StrLen(points[index].day),
-                     x - textWidth / 2, top + 3);
+        centers[index] = left + (Coord)(((UInt32)(2 * index + 1) *
+            (right - left)) / (2 * count));
+        highs[index] = GraphValueY(points[index].high, minimum, maximum,
+                                  plotTop, plotBottom);
+        if (points[index].hasLow)
+            lows[index] = GraphValueY(points[index].low, minimum, maximum,
+                                     plotTop, plotBottom);
+        DrawCenteredGraphText(points[index].day, centers[index], top + 3,
+                              columnWidth);
     }
     previousColor = WinSetForeColor(0);
     SetGraphColor(190, 80, 35);
+    for (index = 1; index < count; index++)
+        WinDrawLine(centers[index - 1], highs[index - 1],
+                    centers[index], highs[index]);
     for (index = 0; index < count; index++) {
-        Coord x = left + (Coord)(((UInt32)(2 * index + 1) *
-                  (right - left)) / (2 * count));
-        Coord y = GraphValueY(points[index].high, minimum, maximum,
-                              plotTop, plotBottom);
-        if (index != 0) {
-            Coord previousX = left + (Coord)(((UInt32)(2 * index - 1) *
-                (right - left)) / (2 * count));
-            Coord previousY = GraphValueY(points[index - 1].high, minimum,
-                maximum, plotTop, plotBottom);
-            WinDrawLine(previousX, previousY, x, y);
-        }
-    }
-    SetGraphColor(25, 85, 175);
-    for (index = 0; index < count; index++) {
-        Coord x;
-        Coord y;
-        if (!points[index].hasLow) continue;
-        x = left + (Coord)(((UInt32)(2 * index + 1) *
-            (right - left)) / (2 * count));
-        y = GraphValueY(points[index].low, minimum, maximum,
-                        plotTop, plotBottom);
-        if (index != 0 && points[index - 1].hasLow) {
-            Coord previousX = left + (Coord)(((UInt32)(2 * index - 1) *
-                (right - left)) / (2 * count));
-            Coord previousY = GraphValueY(points[index - 1].low, minimum,
-                maximum, plotTop, plotBottom);
-            WinDrawLine(previousX, previousY, x, y);
-        }
-    }
-    SetGraphColor(190, 80, 35);
-    for (index = 0; index < count; index++) {
-        Coord x = left + (Coord)(((UInt32)(2 * index + 1) *
-                  (right - left)) / (2 * count));
-        Coord y = GraphValueY(points[index].high, minimum, maximum,
-                              plotTop, plotBottom);
         Char value[8];
-        Coord textWidth;
-        Coord textY;
-        DrawGraphPoint(x, y);
+        DrawGraphPoint(centers[index], highs[index]);
         StrPrintF(value, "%d\260", points[index].high);
-        textWidth = FntCharsWidth(value, (Int16)StrLen(value));
-        textY = y - FntLineHeight() - 5;
-        if (textY < top + 3 + FntLineHeight() + 1)
-            textY = top + 3 + FntLineHeight() + 1;
-        WinDrawChars(value, (Int16)StrLen(value), x - textWidth / 2,
-                     textY);
+        DrawCenteredGraphText(value, centers[index], highLabelY, columnWidth);
     }
     SetGraphColor(25, 85, 175);
+    for (index = 1; index < count; index++) {
+        if (points[index - 1].hasLow && points[index].hasLow)
+            WinDrawLine(centers[index - 1], lows[index - 1],
+                        centers[index], lows[index]);
+    }
     for (index = 0; index < count; index++) {
-        Coord x;
-        Coord y;
         Char value[8];
-        Coord textWidth;
         if (!points[index].hasLow) continue;
-        x = left + (Coord)(((UInt32)(2 * index + 1) *
-            (right - left)) / (2 * count));
-        y = GraphValueY(points[index].low, minimum, maximum,
-                        plotTop, plotBottom);
-        DrawGraphPoint(x, y);
+        DrawGraphPoint(centers[index], lows[index]);
         StrPrintF(value, "%d\260", points[index].low);
-        textWidth = FntCharsWidth(value, (Int16)StrLen(value));
-        WinDrawChars(value, (Int16)StrLen(value), x - textWidth / 2,
-                     y + 5);
+        DrawCenteredGraphText(value, centers[index], lowLabelY, columnWidth);
     }
     WinSetForeColor(previousColor);
-    FntSetFont(previousFont);
 }
 
 void CanWeatherDrawCurrent(const RectangleType *boundsP,
@@ -272,7 +250,8 @@ void CanWeatherDrawCurrent(const RectangleType *boundsP,
     Coord y = boundsP->topLeft.y + 2;
     Coord right = boundsP->topLeft.x + boundsP->extent.x - 4;
     Coord graphTop = DailyGraphTop(boundsP, weatherP->alertCount != 0);
-    Boolean roomy = graphTop >= y + 105;
+    Boolean roomy;
+    Boolean wrappedCity;
     Boolean showGraph = true;
     WinEraseRectangle(boundsP, 0);
     if (loading) {
@@ -286,23 +265,43 @@ void CanWeatherDrawCurrent(const RectangleType *boundsP,
         return;
     }
     FntSetFont(boldFont);
-    DrawTextTruncated(weatherP->city, x, y, boundsP->extent.x - 8);
+    wrappedCity = FntCharsWidth(weatherP->city, StrLen(weatherP->city)) >
+        right - x;
+    if (wrappedCity) {
+        const Char *restP = DrawWrappedLine(weatherP->city, x, y, right - x);
+        y += FntLineHeight();
+        DrawTextTruncated(restP, x, y, right - x);
+    } else {
+        WinDrawChars(weatherP->city, (Int16)StrLen(weatherP->city), x, y);
+    }
+    roomy = graphTop >= y + 105;
     CanWeatherDrawIcon(CURRENT_ICON_BASE, weatherP->iconCode,
                        x, y + 15);
     if (weatherP->temperatureTenths % 10 == 0)
         StrPrintF(text, "%d\260C", weatherP->temperatureTenths / 10);
-    else
-        StrPrintF(text, "%d.%d\260C", weatherP->temperatureTenths / 10,
-            weatherP->temperatureTenths < 0
-                ? -(weatherP->temperatureTenths % 10)
-                : weatherP->temperatureTenths % 10);
+    else {
+        Char value[16];
+        FormatTenths(value, weatherP->temperatureTenths);
+        StrPrintF(text, "%s\260C", value);
+    }
     FntSetFont(largeBoldFont);
     WinDrawChars(text, (Int16)StrLen(text), x + 44, y + 20);
     FntSetFont(boldFont);
-    DrawTextTruncated(weatherP->condition, x + 44, y + 39,
-                      right - (x + 44));
+    {
+        Coord conditionX = x + 44;
+        Coord conditionWidth = right - conditionX;
+        const Char *restP = DrawWrappedLine(weatherP->condition,
+            conditionX, y + 36, conditionWidth);
+        if (*restP != '\0')
+            DrawTextTruncated(restP, conditionX, y + 36 + FntLineHeight(),
+                              conditionWidth);
+    }
     FntSetFont(stdFont);
-    if (weatherP->alertCount == 0 || roomy) {
+    if (wrappedCity && !roomy && weatherP->alertCount == 0) {
+        StrPrintF(text, "%d%% humidity   %s %d km/h", weatherP->humidity,
+                  weatherP->windDirection, weatherP->windSpeed);
+        DrawTextTruncated(text, x, y + 58, right - x);
+    } else if (weatherP->alertCount == 0 || roomy) {
         StrPrintF(text, "Humidity %d%%", weatherP->humidity);
         WinDrawChars(text, (Int16)StrLen(text), x, y + 58);
         StrPrintF(text, "Wind %s %d km/h", weatherP->windDirection,
@@ -350,12 +349,11 @@ void CanWeatherDrawCurrent(const RectangleType *boundsP,
         UInt16 alertLines;
         FntSetFont(stdFont);
         if (!roomy) {
-            /* The 40 px condition icon ends at y + 55. Leave a visible
-               compact-layout gap before the alert frame. */
-            panelTop = y + 57;
+            /* Keep the warning clear of both lines of conditions text. */
+            panelTop = y + 62;
             alertLines = WrappedLineCount(weatherP->alert,
                                           right - panelLeft - 4);
-            if (alertLines > 1) {
+            if (panelTop + 3 + alertLines * FntLineHeight() > graphTop) {
                 showGraph = false;
                 graphTop = boundsP->topLeft.y + boundsP->extent.y - 2;
             }

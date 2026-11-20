@@ -221,7 +221,9 @@ static void LayoutForm(AppState *stateP)
         SetObjectBounds(formP, CitySearchButton, width - 62, 18, 48, 14);
         SetObjectBounds(formP, CityStatusLabel, 4, 36, width - 8, 11);
         SetObjectBounds(formP, CityResultsList, 3, 49, width - 6,
-                        height - 70);
+                        height - 94);
+        SetObjectBounds(formP, CitySelectionGadget, 3, height - 44,
+                        width - 6, 23);
         SetObjectBounds(formP, CityUseButton, (width - 54) / 2,
                         height - 18, 54, 14);
     }
@@ -246,6 +248,8 @@ static Boolean WeatherGadgetHandler(FormGadgetTypeInCallback *gadgetP,
                 stateP->radarLocalOffsetKnown, stateP->loading);
             stateP->radarDisplayedImageP = stateP->loading ? 0 :
                 stateP->radarFrames[stateP->radarFrame];
+        } else if (gadgetP->id == CitySelectionGadget) {
+            CanWeatherDrawCitySelection(stateP, &gadgetP->rect);
         } else
             CanWeatherDrawForecast(&gadgetP->rect, &stateP->weather,
                                    stateP->forecastOffset);
@@ -268,6 +272,9 @@ static void ConfigureGadget(AppState *stateP)
     FrmSetGadgetData(formP, index, stateP);
     FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
     index = FrmGetObjectIndex(formP, RadarGadget);
+    FrmSetGadgetData(formP, index, stateP);
+    FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
+    index = FrmGetObjectIndex(formP, CitySelectionGadget);
     FrmSetGadgetData(formP, index, stateP);
     FrmSetGadgetHandler(formP, index, WeatherGadgetHandler);
 }
@@ -302,52 +309,20 @@ static void CloseLibraries(AppState *stateP)
     if (stateP->tlsLoaded) SysLibRemove(stateP->tlsRefNum);
 }
 
-static void UpdateRadarControls(AppState *stateP, Boolean draw)
+static void UpdateRadarControls(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
-    UInt16 sliderIndex = FrmGetObjectIndex(formP, RadarTimeSlider);
-    UInt16 buttonIndex = FrmGetObjectIndex(formP, RadarPlayButton);
-    ControlType *sliderP =
-        (ControlType *)FrmGetObjectPtr(formP, sliderIndex);
-    ControlType *buttonP =
-        (ControlType *)FrmGetObjectPtr(formP, buttonIndex);
-    UInt16 minimum = 0;
-    UInt16 maximum = RADAR_FRAME_COUNT - 1;
-    UInt16 pageSize = 1;
-    UInt16 value = stateP->radarFrame;
-    CtlSetSliderValues(sliderP, &minimum, &maximum, &pageSize, &value);
-    CtlSetLabel(buttonP, "");
-    if (draw) {
-        RectangleType bounds;
-        RectangleType bar;
-        IndexedColorType oldColor;
-        RGBColorType black;
-        Coord centerX;
-        Coord centerY;
-        Int16 row;
-        CtlDrawControl(sliderP);
-        CtlDrawControl(buttonP);
-        FrmGetObjectBounds(formP, buttonIndex, &bounds);
-        centerX = bounds.topLeft.x + bounds.extent.x / 2;
-        centerY = bounds.topLeft.y + bounds.extent.y / 2;
-        black.index = 0;
-        black.r = black.g = black.b = 0;
-        {
-            IndexedColorType index = WinRGBToIndex(&black);
-            oldColor = WinSetForeColor(index);
-        }
-        if (stateP->radarPlaying) {
-            RctSetRectangle(&bar, centerX - 4, centerY - 4, 3, 9);
-            WinDrawRectangle(&bar, 0);
-            RctSetRectangle(&bar, centerX + 2, centerY - 4, 3, 9);
-            WinDrawRectangle(&bar, 0);
-        } else {
-            for (row = -4; row <= 4; row++)
-                WinDrawLine(centerX - 3, centerY + row,
-                    centerX + 3 - (row < 0 ? -row : row), centerY + row);
-        }
-        WinSetForeColor(oldColor);
-    }
+    ControlType *sliderP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, RadarTimeSlider));
+    ControlType *buttonP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, RadarPlayButton));
+    const Char *labelP = stateP->radarPlaying ? "Pause" : "Play";
+    UInt16 value;
+    CtlGetSliderValues(sliderP, 0, 0, 0, &value);
+    if (value != stateP->radarFrame)
+        CtlSetSliderValues(sliderP, 0, 0, 0, &stateP->radarFrame);
+    if (StrCompare(CtlGetLabel(buttonP), labelP) != 0)
+        CtlSetLabel(buttonP, labelP);
 }
 
 static void RedrawRadarView(AppState *stateP)
@@ -363,17 +338,17 @@ static void RedrawRadarView(AppState *stateP)
     imageP = stateP->radarFrames[stateP->radarFrame];
     if (!stateP->loading && imageP != 0 &&
         stateP->radarDisplayedImageP == imageP) {
-        UpdateRadarControls(stateP, true);
+        UpdateRadarControls(stateP);
         return;
     }
     if (!stateP->loading && imageP != 0 &&
-        CanWeatherDrawRadarTransition(&bounds,
+        CanWeatherDrawRadarTransition(&bounds, stateP->weather.city,
             stateP->radarDisplayedImageP, imageP,
             stateP->radarFrameTimes[stateP->radarFrame],
             stateP->radarLocalOffsetSeconds,
             stateP->radarLocalOffsetKnown)) {
         stateP->radarDisplayedImageP = imageP;
-        UpdateRadarControls(stateP, true);
+        UpdateRadarControls(stateP);
         return;
     }
     CanWeatherDrawRadar(&bounds, stateP->weather.city,
@@ -384,7 +359,7 @@ static void RedrawRadarView(AppState *stateP)
         stateP->radarLocalOffsetSeconds,
         stateP->radarLocalOffsetKnown, stateP->loading);
     stateP->radarDisplayedImageP = stateP->loading ? 0 : imageP;
-    UpdateRadarControls(stateP, true);
+    UpdateRadarControls(stateP);
 }
 
 static void RedrawActiveForm(AppState *stateP)
@@ -395,7 +370,7 @@ static void RedrawActiveForm(AppState *stateP)
         CanWeatherUpdateForecastScrollBar(&stateP->weather,
                                           &stateP->forecastOffset);
     if (stateP->view == canWeatherViewRadar)
-        UpdateRadarControls(stateP, false);
+        UpdateRadarControls(stateP);
     FrmDrawForm(formP);
 }
 
@@ -733,7 +708,7 @@ static void AdvanceWeatherRequest(AppState *stateP)
             Boolean legacyRadar = false;
             FrmGetObjectBounds(formP, gadgetIndex, &bounds);
             width = bounds.extent.x;
-            height = bounds.extent.y - 27;
+            height = CanWeatherRadarMapHeight(&bounds, stateP->weather.city);
             if (stateP->requestKind == canWeatherRequestRadar &&
                 FtrGet(sysFtrCreator, sysFtrNumROMVersion, &romVersion) ==
                     errNone && romVersion < sysMakeROMVersion(5, 0, 0,
@@ -874,11 +849,13 @@ static void SetViewVisible(FormType *formP, CanWeatherView view,
         SetObjectVisible(formP, ForecastGadget, visible);
         SetObjectVisible(formP, ForecastScrollBar, visible);
     } else if (view == canWeatherViewCity) {
+        if (!visible) FrmSetFocus(formP, noFocus);
         SetObjectVisible(formP, CitySearchLabel, visible);
         SetObjectVisible(formP, CitySearchField, visible);
         SetObjectVisible(formP, CitySearchButton, visible);
         SetObjectVisible(formP, CityStatusLabel, visible);
         SetObjectVisible(formP, CityResultsList, visible);
+        SetObjectVisible(formP, CitySelectionGadget, visible);
         SetObjectVisible(formP, CityUseButton, visible);
         SetGraffitiIndicatorVisible(formP, visible);
     }
@@ -902,12 +879,74 @@ static void FormatTenths(Char *targetP, Int16 value)
               magnitude / 10, magnitude % 10);
 }
 
+static Boolean WeatherTextHandleEvent(EventType *eventP)
+{
+    FormType *formP = FrmGetActiveForm();
+    FieldType *fieldP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, WeatherTextField));
+    ScrollBarType *scrollP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, WeatherTextScrollBar));
+    UInt16 position, textHeight, fieldHeight;
+    Int16 delta;
+    FldGetScrollValues(fieldP, &position, &textHeight, &fieldHeight);
+    if (eventP->eType == sclRepeatEvent &&
+        eventP->data.sclRepeat.scrollBarID == WeatherTextScrollBar) {
+        delta = eventP->data.sclRepeat.newValue - position;
+    } else if (eventP->eType == sclExitEvent &&
+        eventP->data.sclExit.scrollBarID == WeatherTextScrollBar) {
+        delta = eventP->data.sclExit.newValue - position;
+    } else if (eventP->eType == keyDownEvent &&
+        (eventP->data.keyDown.chr == chrPageUp ||
+         eventP->data.keyDown.chr == chrPageDown)) {
+        delta = fieldHeight > 1 ? fieldHeight - 1 : 1;
+        if (eventP->data.keyDown.chr == chrPageUp) delta = -delta;
+    } else {
+        return false;
+    }
+    if (delta != 0)
+        FldScrollField(fieldP, delta > 0 ? delta : -delta,
+                       delta > 0 ? winDown : winUp);
+    FldGetScrollValues(fieldP, &position, &textHeight, &fieldHeight);
+    SclSetScrollBar(scrollP, position, 0,
+        textHeight > fieldHeight ? textHeight - fieldHeight : 0,
+        fieldHeight > 1 ? fieldHeight - 1 : 1);
+    return true;
+}
+
+static void ShowWeatherText(Char *titleP, Char *textP)
+{
+    FormType *formP = FrmInitForm(WeatherTextForm);
+    FieldType *fieldP;
+    ScrollBarType *scrollP;
+    UInt16 position, textHeight, fieldHeight;
+    if (formP == 0) return;
+    fieldP = FrmGetObjectPtr(formP, FrmGetObjectIndex(formP, WeatherTextField));
+    scrollP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, WeatherTextScrollBar));
+    FrmSetTitle(formP, titleP);
+    FldSetTextPtr(fieldP, textP);
+    FldRecalculateField(fieldP, false);
+    FldGetScrollValues(fieldP, &position, &textHeight, &fieldHeight);
+    SclSetScrollBar(scrollP, position, 0,
+        textHeight > fieldHeight ? textHeight - fieldHeight : 0,
+        fieldHeight > 1 ? fieldHeight - 1 : 1);
+    FrmSetEventHandler(formP, WeatherTextHandleEvent);
+    FrmDoDialog(formP);
+    FldSetTextPtr(fieldP, 0);
+    FrmDeleteForm(formP);
+}
+
 static void ShowWeatherDetails(const CanWeatherData *weatherP)
 {
-    Char details[320];
+    Char details[sizeof(weatherP->city) + sizeof(weatherP->condition) +
+                 sizeof(weatherP->alert) + sizeof(weatherP->station) + 160];
     Char line[96];
     Char value[16];
-    details[0] = '\0';
+    StrPrintF(details, "%s\n%s\n\n", weatherP->city, weatherP->condition);
+    if (weatherP->alert[0] != '\0') {
+        AppendDetailLine(details, sizeof(details), weatherP->alert);
+        AppendDetailLine(details, sizeof(details), "\n\n");
+    }
     StrPrintF(line, "Humidity: %d%%\nWind: %s %d km/h\n",
               weatherP->humidity, weatherP->windDirection,
               weatherP->windSpeed);
@@ -938,7 +977,7 @@ static void ShowWeatherDetails(const CanWeatherData *weatherP)
         StrPrintF(line, "Station: %s", weatherP->station);
         AppendDetailLine(details, sizeof(details), line);
     }
-    FrmCustomAlert(WeatherDetailsAlert, details, "", "");
+    ShowWeatherText("Weather Details", details);
 }
 
 static void InitializeCityView(AppState *stateP)
@@ -958,6 +997,7 @@ static void InitializeCityView(AppState *stateP)
         }
     }
     stateP->cityResultCount = 0;
+    LstSetDrawFunction(listP, CanWeatherDrawCityChoice);
     LstSetListChoices(listP, 0, 0);
     CanWeatherSetCityStatus("Enter at least 2 characters");
 }
@@ -1005,6 +1045,7 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
             CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
     }
     RestoreTrackedOrientation(stateP);
+    stateP->forecastPressedP = 0;
     SetViewVisible(formP, stateP->view, false);
     stateP->view = view;
     titleP = view == canWeatherViewForecast ? "Weekly Forecast" :
@@ -1017,9 +1058,14 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
     if (view == canWeatherViewForecast)
         CanWeatherUpdateForecastScrollBar(&stateP->weather,
                                           &stateP->forecastOffset);
-    if (view == canWeatherViewRadar) InitializeRadarTimeline(stateP);
+    if (view == canWeatherViewRadar) {
+        InitializeRadarTimeline(stateP);
+        UpdateRadarControls(stateP);
+    }
     SetViewVisible(formP, view, true);
     FrmDrawForm(formP);
+    if (view == canWeatherViewCity)
+        FrmSetFocus(formP, FrmGetObjectIndex(formP, CitySearchField));
     if (stateP->fetchPending && view == canWeatherViewCurrent) {
         stateP->fetchPending = false;
         QueueFetch(stateP, canWeatherRequestWeather);
@@ -1106,7 +1152,7 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
                                               &stateP->forecastOffset);
         FrmDrawForm(activeFormP);
         if (stateP->view == canWeatherViewRadar) {
-            UpdateRadarControls(stateP, true);
+            UpdateRadarControls(stateP);
             if (radarSizeChanged)
                 RequestRadarFrame(stateP, RADAR_FRAME_COUNT - 1, false);
         }
@@ -1126,6 +1172,31 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
                 PINSetInputTriggerState(pinInputTriggerEnabled);
             if (SupportsOrientation())
                 SysSetOrientationTriggerState(sysOrientationTriggerEnabled);
+            break;
+        case penDownEvent:
+            if (stateP->view == canWeatherViewForecast)
+                stateP->forecastPressedP = CanWeatherForecastAtPoint(
+                    &stateP->weather, stateP->forecastOffset,
+                    eventP->screenX, eventP->screenY);
+            break;
+        case penUpEvent:
+            if (stateP->view == canWeatherViewForecast &&
+                stateP->forecastPressedP != 0) {
+                const CanWeatherPeriod *periodP = CanWeatherForecastAtPoint(
+                    &stateP->weather, stateP->forecastOffset,
+                    eventP->screenX, eventP->screenY);
+                Boolean activate = periodP == stateP->forecastPressedP;
+                stateP->forecastPressedP = 0;
+                if (activate) {
+                    Char details[sizeof(periodP->name) +
+                                 sizeof(periodP->summary) + 24];
+                    StrPrintF(details, "%s\n%s %d\260C\n\n%s", periodP->name,
+                        periodP->isHigh ? "High" : "Low",
+                        periodP->temperature, periodP->summary);
+                    ShowWeatherText("Forecast Details", details);
+                    return true;
+                }
+            }
             break;
         case ctlSelectEvent:
             if (eventP->data.ctlSelect.controlID ==
@@ -1155,6 +1226,12 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
                 stateP->radarPlaying = false;
                 RequestRadarFrame(stateP,
                     eventP->data.ctlSelect.value, false);
+                return true;
+            }
+            break;
+        case lstSelectEvent:
+            if (eventP->data.lstSelect.listID == CityResultsList) {
+                CanWeatherRedrawCitySelection(stateP);
                 return true;
             }
             break;
@@ -1225,7 +1302,8 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
                 stateP->radarDecodeJobP != 0;
         case keyDownEvent:
             if (stateP->view == canWeatherViewCity &&
-                eventP->data.keyDown.chr == linefeedChr) {
+                (eventP->data.keyDown.chr == linefeedChr ||
+                 eventP->data.keyDown.chr == chrCarriageReturn)) {
                 CanWeatherSearchCities(stateP);
                 return true;
             }

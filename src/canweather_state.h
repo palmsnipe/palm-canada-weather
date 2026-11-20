@@ -29,6 +29,7 @@ typedef struct AppState {
     Boolean tlsOpen;
     UInt16 tlsProtocol;
     UInt16 forecastOffset;
+    const CanWeatherPeriod *forecastPressedP;
     Char cityId[12];
     Char cityResultIds[CITY_MAX_RESULTS][12];
     Char cityResultLabels[CITY_MAX_RESULTS][48];

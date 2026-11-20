@@ -14,16 +14,18 @@ static UInt8 FoldAscii(UInt8 value)
 }
 
 static Boolean ContainsCaseless(const UInt8 *textP, UInt16 textLength,
-                                const Char *queryP)
+                                const UInt8 *queryP, UInt16 queryLength)
 {
-    UInt16 queryLength = StrLen(queryP);
-    UInt16 start;
-    if (queryLength == 0 || queryLength > textLength) return false;
-    for (start = 0; start + queryLength <= textLength; start++) {
-        UInt16 index;
-        for (index = 0; index < queryLength; index++)
-            if (FoldAscii(textP[start + index]) !=
-                FoldAscii((UInt8)queryP[index])) break;
+    const UInt8 *lastP;
+    UInt8 first;
+    if (queryLength > textLength) return false;
+    first = queryP[0];
+    lastP = textP + textLength - queryLength;
+    for (; textP <= lastP; textP++) {
+        UInt16 index = 1;
+        if (FoldAscii(*textP) != first) continue;
+        while (index < queryLength &&
+            FoldAscii(textP[index]) == queryP[index]) index++;
         if (index == queryLength) return true;
     }
     return false;
@@ -35,6 +37,50 @@ void CanWeatherSetCityStatus(const Char *textP)
     FrmCopyLabel(formP, CityStatusLabel, textP);
 }
 
+void CanWeatherDrawCityChoice(Int16 item, RectangleType *boundsP,
+                             Char **choicesPP)
+{
+    const Char *labelP = choicesPP[item];
+    WinDrawTruncChars(labelP, (Int16)StrLen(labelP), boundsP->topLeft.x + 1,
+        boundsP->topLeft.y, boundsP->extent.x - 3);
+}
+
+void CanWeatherDrawCitySelection(const AppState *stateP,
+                                  const RectangleType *boundsP)
+{
+    FormType *formP = FrmGetActiveForm();
+    ListType *listP = FrmGetObjectPtr(formP,
+        FrmGetObjectIndex(formP, CityResultsList));
+    Int16 selection = LstGetSelection(listP);
+    const Char *labelP;
+    UInt16 firstLength;
+    Coord width = boundsP->extent.x - 4;
+    Coord x = boundsP->topLeft.x + 2;
+    Coord y = boundsP->topLeft.y;
+    FontID previousFont;
+    WinEraseRectangle(boundsP, 0);
+    if (selection < 0 || (UInt16)selection >= stateP->cityResultCount) return;
+    labelP = stateP->cityResultLabels[selection];
+    previousFont = FntSetFont(stdFont);
+    firstLength = FntWordWrap(labelP, width);
+    WinDrawTruncChars(labelP, firstLength, x, y, width);
+    labelP += firstLength;
+    while (*labelP == ' ') labelP++;
+    if (*labelP != '\0')
+        WinDrawTruncChars(labelP, (Int16)StrLen(labelP), x,
+                         y + FntLineHeight(), width);
+    FntSetFont(previousFont);
+}
+
+void CanWeatherRedrawCitySelection(const AppState *stateP)
+{
+    FormType *formP = FrmGetActiveForm();
+    RectangleType bounds;
+    FrmGetObjectBounds(formP, FrmGetObjectIndex(formP, CitySelectionGadget),
+                       &bounds);
+    CanWeatherDrawCitySelection(stateP, &bounds);
+}
+
 void CanWeatherSearchCities(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
@@ -43,6 +89,9 @@ void CanWeatherSearchCities(AppState *stateP)
     FieldType *fieldP = (FieldType *)FrmGetObjectPtr(formP, fieldIndex);
     ListType *listP = (ListType *)FrmGetObjectPtr(formP, listIndex);
     const Char *queryP = FldGetTextPtr(fieldP);
+    UInt8 query[CityQueryMaxChars];
+    UInt16 queryLength = FldGetTextLength(fieldP);
+    UInt16 index;
     MemHandle catalogH;
     const UInt8 *dataP;
     const UInt8 *endP;
@@ -52,11 +101,14 @@ void CanWeatherSearchCities(AppState *stateP)
     Char status[32];
     stateP->cityResultCount = 0;
     LstSetListChoices(listP, 0, 0);
-    if (queryP == 0 || StrLen(queryP) < 2) {
+    CanWeatherRedrawCitySelection(stateP);
+    if (queryP == 0 || queryLength < 2 || queryLength > sizeof(query)) {
         CanWeatherSetCityStatus("Enter at least 2 characters");
         LstDrawList(listP);
         return;
     }
+    for (index = 0; index < queryLength; index++)
+        query[index] = FoldAscii((UInt8)queryP[index]);
     catalogH = DmGetResource('city', CityCatalog);
     if (catalogH == 0) {
         CanWeatherSetCityStatus("City catalog unavailable");
@@ -72,13 +124,14 @@ void CanWeatherSearchCities(AppState *stateP)
     endP = dataP + MemHandleSize(catalogH);
     recordCount = ((UInt16)dataP[0] << 8) | dataP[1];
     dataP += 2;
-    for (record = 0; record < recordCount && dataP + 2 <= endP; record++) {
+    for (record = 0; record < recordCount && endP - dataP >= 2; record++) {
         UInt16 idLength = *dataP++;
         UInt16 nameLength = *dataP++;
         const UInt8 *idP = dataP;
-        const UInt8 *nameP = dataP + idLength;
-        if (nameP + nameLength > endP) break;
-        if (ContainsCaseless(nameP, nameLength, queryP)) {
+        const UInt8 *nameP;
+        if (endP - dataP < idLength + nameLength) break;
+        nameP = dataP + idLength;
+        if (ContainsCaseless(nameP, nameLength, query, queryLength)) {
             totalMatches++;
             if (stateP->cityResultCount < CITY_MAX_RESULTS) {
                 UInt16 result = stateP->cityResultCount++;

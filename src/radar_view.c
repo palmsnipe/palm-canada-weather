@@ -2,6 +2,28 @@
 
 #include "radar_view.h"
 
+#define RADAR_TITLE_HEIGHT 14
+#define RADAR_FOOTER_HEIGHT 13
+
+static Coord RadarTitleHeight(const Char *cityP, Coord width)
+{
+    FontID previousFont;
+    Coord height = RADAR_TITLE_HEIGHT;
+    if (cityP == 0 || *cityP == '\0') return height;
+    previousFont = FntSetFont(boldFont);
+    if (FntCharsWidth(cityP, (Int16)StrLen(cityP)) > width - 4)
+        height += FntLineHeight();
+    FntSetFont(previousFont);
+    return height;
+}
+
+Coord CanWeatherRadarMapHeight(const RectangleType *boundsP,
+                              const Char *cityP)
+{
+    return boundsP->extent.y - RADAR_FOOTER_HEIGHT -
+        RadarTitleHeight(cityP, boundsP->extent.x);
+}
+
 static void FormatTimestamp(Char *timestampP, UInt32 frameTime,
                             Int32 localOffsetSeconds,
                             Boolean localOffsetKnown)
@@ -9,7 +31,7 @@ static void FormatTimestamp(Char *timestampP, UInt32 frameTime,
     DateTimeType dateTime;
     UInt32 localTime = frameTime;
     UInt32 romVersion = 0;
-    Char date[dateStringLength];
+    Char date[dowLongDateStrLength];
     Char time[timeStringLength];
     if (localOffsetKnown) {
         if (localOffsetSeconds >= 0)
@@ -38,6 +60,23 @@ static void FormatTimestamp(Char *timestampP, UInt32 frameTime,
     StrPrintF(timestampP, "%s %s", date, time);
 }
 
+static void DrawRadarFooter(const RectangleType *boundsP, UInt32 frameTime,
+    Int32 localOffsetSeconds, Boolean localOffsetKnown, const Char *statusP)
+{
+    Char timestamp[dowLongDateStrLength + timeStringLength];
+    if (statusP == 0) {
+        if (frameTime == 0) return;
+        FormatTimestamp(timestamp, frameTime, localOffsetSeconds,
+                        localOffsetKnown);
+        statusP = timestamp;
+    }
+    FntSetFont(stdFont);
+    WinDrawTruncChars(statusP, (Int16)StrLen(statusP),
+        boundsP->topLeft.x + 2,
+        boundsP->topLeft.y + boundsP->extent.y - FntLineHeight(),
+        boundsP->extent.x - 4);
+}
+
 static void DrawMarker(Coord centerX, Coord centerY)
 {
     RectangleType markerBounds;
@@ -58,16 +97,16 @@ static void DrawMarker(Coord centerX, Coord centerY)
     WinSetForeColor(oldColor);
 }
 
-static void RadarImageOrigin(const RectangleType *boundsP,
+static void RadarImageOrigin(const RectangleType *boundsP, Coord titleHeight,
                              const CanWeatherRadarImage *imageP,
                              Coord *xP, Coord *yP)
 {
     Coord imageWidth;
     Coord imageHeight;
-    Coord viewportHeight = boundsP->extent.y - 27;
+    Coord viewportHeight = boundsP->extent.y - titleHeight - RADAR_FOOTER_HEIGHT;
     CanWeatherRadarImageExtent(imageP, &imageWidth, &imageHeight);
     *xP = boundsP->topLeft.x;
-    *yP = boundsP->topLeft.y + 14;
+    *yP = boundsP->topLeft.y + titleHeight;
     if (imageWidth < boundsP->extent.x)
         *xP += (boundsP->extent.x - imageWidth) / 2;
     if (imageHeight < viewportHeight)
@@ -80,76 +119,69 @@ void CanWeatherDrawRadar(const RectangleType *boundsP,
                          UInt32 frameTime, Int32 localOffsetSeconds,
                          Boolean localOffsetKnown, Boolean loading)
 {
-    Coord imageY = boundsP->topLeft.y + 14;
-    Coord imageHeight = boundsP->extent.y - 27;
+    Coord titleHeight = RadarTitleHeight(cityP, boundsP->extent.x);
+    Coord imageY = boundsP->topLeft.y + titleHeight;
+    Coord imageHeight = boundsP->extent.y - titleHeight - RADAR_FOOTER_HEIGHT;
     Coord centerX = boundsP->topLeft.x + boundsP->extent.x / 2;
     Coord centerY = imageY + imageHeight / 2;
     Coord imageX;
     Coord drawnImageY;
-    Char timestamp[28];
+    Coord titleX = boundsP->topLeft.x + 2;
+    Coord titleY = boundsP->topLeft.y + 1;
+    Coord titleWidth = boundsP->extent.x - 4;
     WinEraseRectangle(boundsP, 0);
     FntSetFont(boldFont);
-    WinDrawTruncChars(cityP != 0 && cityP[0] != '\0' ? cityP : "Radar",
-        cityP != 0 ? (Int16)StrLen(cityP) : 5, boundsP->topLeft.x + 2,
-        boundsP->topLeft.y + 1, boundsP->extent.x - 4);
+    if (cityP == 0 || *cityP == '\0') cityP = "Radar";
+    if (titleHeight > RADAR_TITLE_HEIGHT) {
+        UInt16 length = FntWordWrap(cityP, titleWidth);
+        WinDrawTruncChars(cityP, length, titleX, titleY, titleWidth);
+        cityP += length;
+        while (*cityP == ' ') cityP++;
+        titleY += FntLineHeight();
+    }
+    WinDrawTruncChars(cityP, (Int16)StrLen(cityP), titleX, titleY, titleWidth);
     FntSetFont(stdFont);
     if (baseMapP != 0 && (imageP == 0 ||
         CanWeatherRadarImageIsTransparent(imageP))) {
-        RadarImageOrigin(boundsP, baseMapP, &imageX, &drawnImageY);
+        RadarImageOrigin(boundsP, titleHeight, baseMapP, &imageX, &drawnImageY);
         CanWeatherDrawRadarImage(baseMapP, imageX, drawnImageY);
     }
     if (imageP != 0) {
-        RadarImageOrigin(boundsP, imageP, &imageX, &drawnImageY);
+        RadarImageOrigin(boundsP, titleHeight, imageP, &imageX, &drawnImageY);
         CanWeatherDrawRadarImage(imageP, imageX, drawnImageY);
         DrawMarker(centerX, centerY);
     } else if (!loading) {
         WinDrawChars("Radar unavailable", 17, boundsP->topLeft.x + 18,
                      imageY + 12);
     }
-    if (loading) {
-        WinDrawChars(imageP != 0 ? "Refreshing..." : "Loading radar...",
-            imageP != 0 ? 13 : 16, boundsP->topLeft.x + 4,
-            imageY + 2);
-    }
-    if (frameTime != 0) {
-        FormatTimestamp(timestamp, frameTime, localOffsetSeconds,
-                        localOffsetKnown);
-        FntSetFont(stdFont);
-        WinDrawTruncChars(timestamp, StrLen(timestamp),
-            boundsP->topLeft.x + 2,
-            boundsP->topLeft.y + boundsP->extent.y - 11,
-            boundsP->extent.x - 4);
-    }
+    DrawRadarFooter(boundsP, frameTime, localOffsetSeconds, localOffsetKnown,
+        loading ? (imageP != 0 ? "Refreshing radar..." : "Loading radar...") : 0);
 }
 
 Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
-    CanWeatherRadarImage *previousP, CanWeatherRadarImage *imageP,
+    const Char *cityP, CanWeatherRadarImage *previousP,
+    CanWeatherRadarImage *imageP,
     UInt32 frameTime, Int32 localOffsetSeconds,
     Boolean localOffsetKnown)
 {
-    Coord imageY = boundsP->topLeft.y + 14;
-    Coord imageHeight = boundsP->extent.y - 27;
+    Coord titleHeight = RadarTitleHeight(cityP, boundsP->extent.x);
+    Coord imageY = boundsP->topLeft.y + titleHeight;
+    Coord imageHeight = boundsP->extent.y - titleHeight - RADAR_FOOTER_HEIGHT;
     Coord centerX = boundsP->topLeft.x + boundsP->extent.x / 2;
     Coord centerY = imageY + imageHeight / 2;
     Coord imageX;
     Coord drawnImageY;
     RectangleType timestampBounds;
-    Char timestamp[28];
-    RadarImageOrigin(boundsP, imageP, &imageX, &drawnImageY);
+    RadarImageOrigin(boundsP, titleHeight, imageP, &imageX, &drawnImageY);
     if (!CanWeatherDrawRadarDifference(previousP, imageP,
             imageX, drawnImageY))
         return false;
     DrawMarker(centerX, centerY);
-    RctSetRectangle(&timestampBounds, boundsP->topLeft.x,
-        boundsP->topLeft.y + boundsP->extent.y - 12,
-        boundsP->extent.x, 12);
-    WinEraseRectangle(&timestampBounds, 0);
-    FormatTimestamp(timestamp, frameTime, localOffsetSeconds,
-                    localOffsetKnown);
     FntSetFont(stdFont);
-    WinDrawTruncChars(timestamp, StrLen(timestamp),
-        boundsP->topLeft.x + 2,
-        boundsP->topLeft.y + boundsP->extent.y - 11,
-        boundsP->extent.x - 4);
+    RctSetRectangle(&timestampBounds, boundsP->topLeft.x,
+        boundsP->topLeft.y + boundsP->extent.y - FntLineHeight(),
+        boundsP->extent.x, FntLineHeight());
+    WinEraseRectangle(&timestampBounds, 0);
+    DrawRadarFooter(boundsP, frameTime, localOffsetSeconds, localOffsetKnown, 0);
     return true;
 }

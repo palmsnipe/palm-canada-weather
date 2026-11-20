@@ -10,8 +10,6 @@ from PIL import Image
 
 
 MAGENTA = (255, 0, 255)
-MAX_VISIBLE_COLORS = 63
-TRANSPARENT_INDEX = 63
 
 
 def flatten(source: Image.Image, size: tuple[int, int]) -> Image.Image:
@@ -35,51 +33,6 @@ def flatten(source: Image.Image, size: tuple[int, int]) -> Image.Image:
     return background
 
 
-def save_resource(image: Image.Image, output: Path, stem: str) -> None:
-    source_pixels = list(image.get_flattened_data()
-                         if hasattr(image, "get_flattened_data")
-                         else image.getdata())
-    transparency = [pixel == MAGENTA for pixel in source_pixels]
-    quantize_source = image.copy()
-    quantize_pixels = quantize_source.load()
-    for y in range(image.height):
-        for x in range(image.width):
-            if quantize_pixels[x, y] == MAGENTA:
-                quantize_pixels[x, y] = (255, 255, 255)
-    quantized = quantize_source.quantize(
-        colors=MAX_VISIBLE_COLORS,
-        method=Image.Quantize.MEDIANCUT,
-        dither=Image.Dither.NONE,
-    )
-    indices = list(quantized.get_flattened_data()
-                   if hasattr(quantized, "get_flattened_data")
-                   else quantized.getdata())
-    for index, transparent in enumerate(transparency):
-        if transparent:
-            indices[index] = TRANSPARENT_INDEX
-    visible_indices = [index for index in indices
-                       if index != TRANSPARENT_INDEX]
-    palette_count = max(visible_indices, default=0) + 1
-    palette = quantized.getpalette()[:palette_count * 3]
-    payload = bytearray((image.width, image.height, palette_count))
-    for index in range(palette_count):
-        red, green, blue = palette[index * 3:index * 3 + 3]
-        value = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
-        payload.extend(((value >> 8) & 0xFF, value & 0xFF))
-    accumulator = 0
-    bit_count = 0
-    for index in indices:
-        accumulator = (accumulator << 6) | index
-        bit_count += 6
-        while bit_count >= 8:
-            bit_count -= 8
-            payload.append((accumulator >> bit_count) & 0xFF)
-            accumulator &= (1 << bit_count) - 1
-    if bit_count:
-        payload.append((accumulator << (8 - bit_count)) & 0xFF)
-    (output / f"{stem}.wci").write_bytes(payload)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
@@ -88,8 +41,6 @@ def main() -> None:
     parser.add_argument("--rcp", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for stale_path in args.output.glob("*.wci"):
-        stale_path.unlink()
     sources = {int(path.stem): path
                for path in args.source.glob("[0-9][0-9].gif")}
     for path in args.source_hd.glob("icon[0-9][0-9]_60dp.png"):
@@ -105,13 +56,17 @@ def main() -> None:
             for kind, size in (("forecast", (20, 20)),
                                ("current", (40, 40)),
                                ("current-hd", (80, 80))):
-                save_resource(flatten(source, size), args.output,
-                              f"{code:02d}-{kind}")
-        for base, kind in ((2000, "forecast"), (3000, "current"),
-                           (5000, "current-hd")):
+                flatten(source, size).save(args.output / f"{code:02d}-{kind}.bmp")
+        for base, single, double in ((2000, "forecast", "current"),
+                                     (3000, "current", "current-hd")):
             lines.extend([
-                f'DATA "wico" ID {base + code} '
-                f'"wc/{code:02d}-{kind}.wci"',
+                f"BITMAP ID {base + code} COMPRESS",
+                "BEGIN",
+                f'    BITMAP "wc/{code:02d}-{single}.bmp" BPP 8 DENSITY 72 '
+                "TRANSPARENCY 255 0 255",
+                f'    BITMAP "wc/{code:02d}-{double}.bmp" BPP 8 DENSITY 144 '
+                "TRANSPARENCY 255 0 255",
+                "END",
                 "",
             ])
     args.rcp.write_text("\n".join(lines), encoding="ascii")

@@ -112,6 +112,13 @@ static void TestFullResolutionComposite(void)
     compositeP = CanWeatherCompositeRadarImage(overlayP, baseP);
     assert(compositeP == overlayP);
     assert(!CanWeatherRadarImageIsTransparent(compositeP));
+    CanWeatherDrawRadarImage(baseP, 0, 0);
+    assert(CanWeatherDrawRadarDifference(baseP, compositeP, 0, 0));
+    for (unsigned y = 0; y < 94; y++)
+        for (unsigned x = 0; x < 154; x++)
+            assert(canvas[y][x] == (x == 10 && y == 10 ? 225 : 145));
+    assert(CanWeatherDrawRadarDifference(compositeP, baseP, 0, 0));
+    assert(canvas[10][10] == 145);
     CanWeatherDrawRadarImage(compositeP, 0, 0);
     assert(canvas[0][0] == 145 && canvas[10][10] == 225);
     CanWeatherDeleteRadarImage(compositeP);

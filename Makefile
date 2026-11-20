@@ -47,7 +47,6 @@ RADAR_HOST_TEST := $(ROOT)/build/host/radar_image_test
 WEATHER_GIFS := $(wildcard $(ROOT)/resources/weather-canada/*.gif)
 WEATHER_PNGS := $(wildcard $(ROOT)/resources/weather-canada-hd/*.png)
 WEATHER_RCP := $(BUILD_DIR)/weather-icons.rcp
-WEATHER_STAMP := $(BUILD_DIR)/wc/.generated
 
 SDK_INCLUDES := -isystem$(SDK) -isystem$(SDK)/Core \
 	-isystem$(SDK)/Core/Hardware -isystem$(SDK)/Core/System \
@@ -130,14 +129,11 @@ $(BUILD_DIR)/icon-color.bmp: resources/icon.svg | $(BUILD_DIR)
 	$(MAGICK) $< -background '#ff00ff' -alpha remove -colors 256 \
 		-compress none BMP3:$@
 
-$(WEATHER_STAMP): tools/generate_weather_icons.py $(WEATHER_GIFS) \
+$(WEATHER_RCP): tools/generate_weather_icons.py $(WEATHER_GIFS) \
 		$(WEATHER_PNGS) | $(BUILD_DIR)
 	python3 $< --source resources/weather-canada \
 		--source-hd resources/weather-canada-hd --output $(BUILD_DIR)/wc \
-		--rcp $(WEATHER_RCP)
-	@touch $@
-
-$(WEATHER_RCP): $(WEATHER_STAMP)
+		--rcp $@
 
 $(PRC): $(CODE) $(BUILD_DIR)/icon-mono.bmp $(BUILD_DIR)/icon-color.bmp \
 		$(WEATHER_RCP) resources/app.rcp resources/resource.h \

@@ -14,15 +14,16 @@ BEGIN
     BUTTON "i" ID CurrentDetailsButton AT (143 1 14 12) FONT 1 NOFRAME
     GADGET ID RadarGadget AT (3 18 154 119) EXTENDED
     SLIDER ID RadarTimeSlider AT (3 139 114 15) VALUE 10 MIN 0 MAX 10 PAGESIZE 1
-    BUTTON " " ID RadarPlayButton AT (120 137 37 14)
+    BUTTON "Play" ID RadarPlayButton AT (120 137 37 14)
     GADGET ID ForecastGadget AT (3 18 149 119) EXTENDED
     SCROLLBAR ID ForecastScrollBar AT (152 18 7 119) VALUE 0 MIN 0 MAX 0 PAGESIZE 5
     LABEL "City:" ID CitySearchLabel AT (3 20)
-    FIELD ID CitySearchField AT (29 18 65 14) EDITABLE UNDERLINED SINGLELINE MAXCHARS 30
+    FIELD ID CitySearchField AT (29 18 65 14) EDITABLE UNDERLINED SINGLELINE MAXCHARS CityQueryMaxChars
     BUTTON "Search" ID CitySearchButton AT (98 18 48 14)
     GRAFFITISTATEINDICATOR AT (148 20)
     LABEL "Enter at least 2 characters" ID CityStatusLabel AT (4 36)
-    LIST "No results" ID CityResultsList AT (3 49 154 88) VISIBLEITEMS 7
+    LIST "No results" ID CityResultsList AT (3 49 154 67) VISIBLEITEMS 6
+    GADGET ID CitySelectionGadget AT (3 117 154 23) EXTENDED
     BUTTON "Use city" ID CityUseButton AT (53 142 54 14)
 END
 
@@ -78,11 +79,12 @@ BEGIN
     BUTTONS "OK"
 END
 
-ALERT ID WeatherDetailsAlert INFORMATION
+FORM ID WeatherTextForm AT (3 4 154 152) MODAL SAVEBEHIND DEFAULTBTNID WeatherTextDone
 BEGIN
     TITLE "Weather Details"
-    MESSAGE "^1"
-    BUTTONS "OK"
+    FIELD ID WeatherTextField AT (6 17 132 110) NONEDITABLE MULTIPLELINES HASSCROLLBAR
+    SCROLLBAR ID WeatherTextScrollBar AT (140 17 7 110) VALUE 0 MIN 0 MAX 0 PAGESIZE 1
+    BUTTON "Done" ID WeatherTextDone AT (55 131 44 15)
 END
 
 ICONFAMILY ID AppIcon

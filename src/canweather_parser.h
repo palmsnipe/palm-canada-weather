@@ -4,17 +4,17 @@
 #define CANWEATHER_MAX_FORECASTS 14
 
 typedef struct CanWeatherPeriod {
-    char name[24];
-    char summary[48];
+    char name[32];
+    char summary[96];
     short temperature;
     unsigned short iconCode;
     unsigned char isHigh;
 } CanWeatherPeriod;
 
 typedef struct CanWeatherData {
-    char city[32];
-    char condition[40];
-    char alert[64];
+    char city[48];
+    char condition[64];
+    char alert[160];
     char windDirection[8];
     short temperatureTenths;
     short latitudeHundredths;
