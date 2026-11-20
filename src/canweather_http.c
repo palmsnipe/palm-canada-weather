@@ -45,6 +45,8 @@ struct CanWeatherHttpJob {
     NetSocketAddrINType address;
     UInt8 *ioP;
     Char *requestP;
+    Char dateLine[HTTP_DATE_CAPACITY];
+    UInt16 dateLineLength;
     UInt16 requestLength;
     UInt16 sent;
     UInt16 tlsRefNum;
@@ -107,25 +109,55 @@ static UInt16 TwoDigits(const Char *textP)
     return (UInt16)((textP[0] - '0') * 10 + textP[1] - '0');
 }
 
-static UInt32 ParseHttpDate(const Char *headersP)
+static UInt32 ParseHttpDate(const Char *lineP)
 {
-    const Char *dateP = StrStr(headersP, "Date:");
-    const Char *commaP;
+    const Char *dateP;
     DateTimeType value;
-    if (dateP == 0 || (commaP = StrChr(dateP, ',')) == 0 ||
-        StrLen(commaP) < 22) return 0;
-    commaP += 2;
+    if (StrNCaselessCompare(lineP, "Date:", 5) != 0) return 0;
+    dateP = lineP + 5;
+    while (*dateP == ' ' || *dateP == '\t') dateP++;
+    if (StrLen(dateP) < 29 || dateP[3] != ',' || dateP[4] != ' ' ||
+        StrNCompare(dateP + 25, " GMT", 4) != 0) return 0;
+    dateP += 5;
     MemSet(&value, sizeof(value), 0);
-    value.day = TwoDigits(commaP);
-    value.month = HttpMonth(commaP + 3);
-    value.year = (UInt16)((commaP[7] - '0') * 1000 +
-        (commaP[8] - '0') * 100 + (commaP[9] - '0') * 10 +
-        commaP[10] - '0');
-    value.hour = TwoDigits(commaP + 12);
-    value.minute = TwoDigits(commaP + 15);
-    value.second = TwoDigits(commaP + 18);
-    if (value.month == 0 || value.day == 0) return 0;
+    value.day = TwoDigits(dateP);
+    value.month = HttpMonth(dateP + 3);
+    value.year = (UInt16)((dateP[7] - '0') * 1000 +
+        (dateP[8] - '0') * 100 + (dateP[9] - '0') * 10 +
+        dateP[10] - '0');
+    value.hour = TwoDigits(dateP + 12);
+    value.minute = TwoDigits(dateP + 15);
+    value.second = TwoDigits(dateP + 18);
+    if (value.month == 0 || value.day < 1 || value.day > 31 ||
+        value.year < 1904 || value.year > 2039 ||
+        value.hour < 0 || value.hour > 23 ||
+        value.minute < 0 || value.minute > 59 ||
+        value.second < 0 || value.second > 59) return 0;
     return TimDateTimeToSeconds(&value);
+}
+
+/* PalmTLS streams headers and does not expose Date as response metadata. */
+static void ReadHttpDate(CanWeatherHttpJob *jobP, const UInt8 *dataP,
+                         UInt16 length)
+{
+    if (jobP->parser.headersComplete || jobP->resultP->serverTime != 0)
+        return;
+
+    while (length-- != 0) {
+        Char value = (Char)*dataP++;
+        if (value == '\n') {
+            UInt16 lineLength = jobP->dateLineLength;
+            jobP->dateLineLength = 0;
+            if (lineLength == 1 && jobP->dateLine[0] == '\r') return;
+            if (lineLength < sizeof(jobP->dateLine)) {
+                jobP->dateLine[lineLength] = '\0';
+                jobP->resultP->serverTime = ParseHttpDate(jobP->dateLine);
+                if (jobP->resultP->serverTime != 0) return;
+            }
+        } else if (jobP->dateLineLength < sizeof(jobP->dateLine)) {
+            jobP->dateLine[jobP->dateLineLength++] = value;
+        }
+    }
 }
 
 static void SetNetworkFailure(CanWeatherHttpJob *jobP, Err error)
@@ -616,6 +648,8 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
             }
             if (jobP->sent == jobP->requestLength) {
                 HttpParserInit(&jobP->parser, 0, StoreBody, &jobP->sink);
+                jobP->dateLineLength = 0;
+                resultP->serverTime = 0;
                 jobP->state = jobStateRead;
                 jobP->idleStart = TimGetTicks();
             } else if (TimedOut(jobP->phaseStart,
@@ -648,7 +682,8 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
                   tlsResult.status == palmTlsStatusOk;
             if (error != errNone || (tlsResult.status != palmTlsStatusOk &&
                     tlsResult.status != palmTlsStatusWouldBlock)) {
-                if (jobP->parser.headerLength == 0) {
+                if (!jobP->parser.statusLineParsed &&
+                    jobP->parser.headerLength == 0) {
                     UInt16 retry = RetryFreshConnection(jobP);
                     if (retry == retryStarted) return canWeatherHttpRunning;
                     if (retry == retryFailed) return FinishJob(jobPP);
@@ -659,6 +694,7 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
             }
             if (tlsResult.transferred != 0) {
                 jobP->idleStart = TimGetTicks();
+                ReadHttpDate(jobP, jobP->ioP, (UInt16)tlsResult.transferred);
                 if (HttpParserFeed(&jobP->parser, jobP->ioP,
                         (UInt16)tlsResult.transferred) != httpOk) {
                     resultP->status = jobP->sink.overflow ?
@@ -668,7 +704,8 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
                 }
             }
             if (jobP->parser.connectionComplete || eof) {
-                if (eof && jobP->parser.headerLength == 0) {
+                if (eof && !jobP->parser.statusLineParsed &&
+                    jobP->parser.headerLength == 0) {
                     UInt16 retry = RetryFreshConnection(jobP);
                     if (retry == retryStarted) return canWeatherHttpRunning;
                     if (retry == retryFailed) return FinishJob(jobPP);
@@ -693,7 +730,6 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
         }
         case jobStateFinalize:
             resultP->httpStatus = jobP->parser.statusCode;
-            resultP->serverTime = ParseHttpDate(jobP->parser.headers);
             resultP->bodyLength = jobP->sink.length;
             if (jobP->parser.statusCode != 200)
                 resultP->status = canWeatherHttpProtocol;

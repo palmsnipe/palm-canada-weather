@@ -60,7 +60,8 @@ typedef struct AppState {
     Boolean radarPrefetching;
     Boolean radarDecodeWasPrefetching;
     Boolean radarPlaying;
-    UInt16 diaState;
+    Coord formWidth;
+    Coord formHeight;
     UInt16 orientation;
     UInt16 orientationTriggerState;
     Boolean orientationTriggerChanged;

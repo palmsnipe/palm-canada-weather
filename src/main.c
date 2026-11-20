@@ -191,11 +191,10 @@ static void SetObjectBounds(FormType *formP, UInt16 id, Coord x, Coord y,
 static void LayoutForm(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
-    Coord width;
-    Coord height;
+    Coord width = stateP->formWidth;
+    Coord height = stateP->formHeight;
     RectangleType formBounds;
     WinHandle windowH;
-    GetUsableDisplayExtent(&width, &height);
     RctSetRectangle(&formBounds, 0, 0, width, height);
     windowH = FrmGetWindowHandle(formP);
     WinSetWindowBounds(windowH, &formBounds);
@@ -647,6 +646,11 @@ static void AdvanceRadarDecode(AppState *stateP)
 
 static void CancelWeatherRequest(AppState *stateP)
 {
+    if (((stateP->weatherJobP != 0 || stateP->weatherFetchEventQueued) &&
+         stateP->requestKind == canWeatherRequestBaseMap) ||
+        (stateP->radarDecodeJobP != 0 &&
+         stateP->radarDecodeKind == canWeatherRequestBaseMap))
+        stateP->radarBaseMapAttempted = false;
     if (stateP->weatherJobP != 0)
         CanWeatherHttpCancel(&stateP->weatherJobP);
     CanWeatherCancelRadarPngDecode(&stateP->radarDecodeJobP);
@@ -961,6 +965,7 @@ static void InitializeCityView(AppState *stateP)
 static void OpenActiveForm(AppState *stateP)
 {
     FormType *formP = FrmGetActiveForm();
+    GetUsableDisplayExtent(&stateP->formWidth, &stateP->formHeight);
     LayoutForm(stateP);
     ConfigureGadget(stateP);
     InitializeCityView(stateP);
@@ -992,19 +997,21 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
         stateP->radarPlaying = false;
         stateP->radarDisplayedImageP = 0;
         if (stateP->radarPrefetching || stateP->radarDecodeJobP != 0 ||
-            (stateP->weatherJobP != 0 &&
+            ((stateP->weatherJobP != 0 || stateP->weatherFetchEventQueued) &&
              (stateP->requestKind == canWeatherRequestRadar ||
               stateP->requestKind == canWeatherRequestBaseMap)))
             CancelWeatherRequest(stateP);
         else
             CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
     }
+    RestoreTrackedOrientation(stateP);
     SetViewVisible(formP, stateP->view, false);
     stateP->view = view;
     titleP = view == canWeatherViewForecast ? "Weekly Forecast" :
         (view == canWeatherViewRadar ? "Radar" :
         (view == canWeatherViewCity ? "Select City" : "CanWeather"));
     FrmSetTitle(formP, titleP);
+    /* Menus can temporarily change the display extent on Palm OS 5. */
     LayoutForm(stateP);
     if (view == canWeatherViewCity) InitializeCityView(stateP);
     if (view == canWeatherViewForecast)
@@ -1013,7 +1020,6 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
     if (view == canWeatherViewRadar) InitializeRadarTimeline(stateP);
     SetViewVisible(formP, view, true);
     FrmDrawForm(formP);
-    RestoreTrackedOrientation(stateP);
     if (stateP->fetchPending && view == canWeatherViewCurrent) {
         stateP->fetchPending = false;
         QueueFetch(stateP, canWeatherRequestWeather);
@@ -1074,8 +1080,6 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
             stateP->displayChangePending = true;
             return true;
         }
-        if (HasDynamicInputArea())
-            stateP->diaState = PINGetInputAreaState();
         if (SupportsOrientation())
             stateP->orientation = SysGetOrientation();
         if (stateP->view == canWeatherViewRadar) {
@@ -1083,6 +1087,7 @@ static Boolean HandleEvent(EventType *eventP, AppState *stateP)
             oldRadarWidth = radarBounds.extent.x;
             oldRadarHeight = radarBounds.extent.y;
         }
+        GetUsableDisplayExtent(&stateP->formWidth, &stateP->formHeight);
         LayoutForm(stateP);
         if (stateP->view == canWeatherViewRadar) {
             FrmGetObjectBounds(activeFormP, radarIndex, &radarBounds);
@@ -1300,8 +1305,6 @@ UInt32 PilotMain(UInt16 cmd, void *cmdPBP, UInt16 launchFlags)
     if (stateP == 0) return memErrNotEnoughSpace;
     MemSet(stateP, sizeof(*stateP), 0);
     stateP->view = canWeatherViewCurrent;
-    stateP->diaState = HasDynamicInputArea() ? PINGetInputAreaState() :
-        pinInputAreaOpen;
     EnableOrientationSupport(stateP);
     CanWeatherLoadCityPreference(stateP);
     stateP->fetchPending = true;

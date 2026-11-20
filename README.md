@@ -54,6 +54,8 @@ different layout.
 ## Setup and build
 
 Bootstrap `palm-toolchain` and `palm-tls` according to their READMEs first.
+Use the `v0.1.10` PalmTLS source tag to match the release build. Set
+`PALM_TLS_ROOT` to a separate checkout of that tag if needed.
 The Palm OS SDK is provided by the user while bootstrapping the toolchain.
 
 Install this repository's small set of host tools:

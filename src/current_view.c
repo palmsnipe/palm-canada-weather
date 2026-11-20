@@ -127,7 +127,7 @@ static void SetGraphColor(UInt8 red, UInt8 green, UInt8 blue)
 static Coord DailyGraphTop(const RectangleType *boundsP, Boolean hasAlert)
 {
     Coord height = boundsP->extent.y >= 160 ? (hasAlert ? 80 : 90) :
-        (hasAlert ? 58 : 59);
+        (hasAlert ? 58 : 56);
     return boundsP->topLeft.y + boundsP->extent.y - height;
 }
 

@@ -16,8 +16,8 @@ env:
   PALM_TOOLCHAIN_ROOT: /opt/palm-toolchain
   PALM_TOOLCHAIN_PREFIX: /opt/palm-toolchain/.toolchain/prefix
   PALM_TOOLCHAIN_IMAGE: ghcr.io/palmsnipe/palm-toolchain-sdk@sha256:2c441bfa432785cf90e34fb5f4efe241c07a9e3666ee475119d856f96db3299f
-  PALM_TLS_VERSION: 0.1.4
-  PALM_TLS_REF: 629ff27cd7ae7762a0cb2c3a30577b13eeea2236
+  PALM_TLS_VERSION: 0.1.10
+  PALM_TLS_REF: 83777c0a80fe7b83d8f680a54ea0fdb7bce6dccb
 
 jobs:
   build:
@@ -107,8 +107,8 @@ jobs:
       - name: Verify PalmTLS libraries
         working-directory: release-assets
         run: |
-          echo "aef16f1d73b3ba2a253778e2969488366aff4f618649c3e43bd8d64f8f3d9d42  PalmTLS68K-Modern.prc" | sha256sum --check -
-          echo "ddc3d34b80773e914c4426b61690a1ac172e46875e2e5bec05c2460824ee6d55  PalmTLSArm-Modern.prc" | sha256sum --check -
+          echo "cac30a4896f50f8e4aec436b41a9206388af8b0c3b24ee1b4eff7a88f7b3dd60  PalmTLS68K-Modern.prc" | sha256sum --check -
+          echo "8337d7b45c23799d05fce9e6c43f54657507d092d09708c63fd0b8bae3583ede  PalmTLSArm-Modern.prc" | sha256sum --check -
 
       - name: Create draft release
         env:
