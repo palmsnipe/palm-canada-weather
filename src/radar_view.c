@@ -159,8 +159,8 @@ void CanWeatherDrawRadar(const RectangleType *boundsP,
 }
 
 Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
-    const Char *cityP, CanWeatherRadarImage *previousP,
-    CanWeatherRadarImage *imageP,
+    const Char *cityP, const CanWeatherRadarImage *baseMapP,
+    const CanWeatherRadarImage *previousP, const CanWeatherRadarImage *imageP,
     UInt32 frameTime, Int32 localOffsetSeconds,
     Boolean localOffsetKnown)
 {
@@ -173,7 +173,12 @@ Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
     Coord drawnImageY;
     RectangleType timestampBounds;
     RadarImageOrigin(boundsP, titleHeight, imageP, &imageX, &drawnImageY);
-    if (!CanWeatherDrawRadarDifference(previousP, imageP,
+    if (baseMapP != 0 && CanWeatherRadarImageIsTransparent(imageP)) {
+        Coord baseX, baseY;
+        RadarImageOrigin(boundsP, titleHeight, baseMapP, &baseX, &baseY);
+        if (baseX != imageX || baseY != drawnImageY) return false;
+    }
+    if (!CanWeatherDrawRadarDifference(baseMapP, previousP, imageP,
             imageX, drawnImageY))
         return false;
     DrawMarker(centerX, centerY);

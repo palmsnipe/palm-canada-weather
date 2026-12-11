@@ -38,11 +38,12 @@ MAP := $(BUILD_DIR)/$(APP_ID).map
 SOURCES := src/main.c src/canweather_parser.c src/current_view.c \
 	src/forecast_view.c src/city_search.c src/weather_icons.c \
 	src/radar_view.c src/radar_image.c src/third_party/puff/puff.c \
-	src/canweather_http.c src/startup.c
+	src/canweather_http.c src/http_body.c src/startup.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES)) \
 	$(BUILD_DIR)/http.o
 DEPS := $(OBJECTS:.o=.d)
 HOST_TEST := $(ROOT)/build/host/canweather_parser_test
+BODY_HOST_TEST := $(ROOT)/build/host/http_body_test
 RADAR_HOST_TEST := $(ROOT)/build/host/radar_image_test
 WEATHER_GIFS := $(wildcard $(ROOT)/resources/weather-canada/*.gif)
 WEATHER_PNGS := $(wildcard $(ROOT)/resources/weather-canada-hd/*.png)
@@ -152,6 +153,12 @@ $(HOST_TEST): tests/test_canweather_parser.c src/canweather_parser.c \
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Isrc \
 		tests/test_canweather_parser.c src/canweather_parser.c -o $@
 
+$(BODY_HOST_TEST): tests/test_http_body.c tests/palm-stubs/PalmOS.h \
+		src/http_body.c src/http_body.h src/canweather_http.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -Itests/palm-stubs -Isrc \
+		tests/test_http_body.c src/http_body.c -o $@
+
 $(RADAR_HOST_TEST): tests/test_radar_image.c tests/palm-stubs/PalmOS.h \
 		src/radar_image.c src/radar_image.h src/third_party/puff/puff.c \
 		src/third_party/puff/puff.h
@@ -160,8 +167,9 @@ $(RADAR_HOST_TEST): tests/test_radar_image.c tests/palm-stubs/PalmOS.h \
 		tests/test_radar_image.c src/radar_image.c \
 		src/third_party/puff/puff.c -o $@
 
-test-host: $(HOST_TEST) $(RADAR_HOST_TEST)
+test-host: $(HOST_TEST) $(RADAR_HOST_TEST) $(BODY_HOST_TEST)
 	$(HOST_TEST)
+	$(BODY_HOST_TEST)
 	$(RADAR_HOST_TEST)
 	python3 tests/test_city_catalog.py
 

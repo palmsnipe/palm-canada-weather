@@ -1,6 +1,6 @@
 # CanWeather for Palm OS
 
-CanWeather is a Palm OS 3.5+ client for Environment and Climate Change
+CanWeather is a Palm OS client for Environment and Climate Change
 Canada's GeoMet weather services. It displays current conditions, alerts, a
 five-day temperature graph, a multi-period forecast, city search, and an
 animated rain-rate radar view.
@@ -27,7 +27,7 @@ representative.
 
 - `src/`: application, networking, weather parsing, radar decoding, and views
 - `resources/`: Palm resources, city catalogue, and condition artwork
-- `tests/`: host-side parser and city-catalogue tests
+- `tests/`: host-side HTTP buffer, weather parser, radar, and city catalogue tests
 - `tools/`: scripts for regenerating the catalogue and weather artwork
 - `toolchain/`: the application linker script
 
@@ -54,7 +54,8 @@ different layout.
 ## Setup and build
 
 Bootstrap `palm-toolchain` and `palm-tls` according to their READMEs first.
-Use the `v0.1.10` PalmTLS source tag to match the release build. Set
+Use the [PalmTLS v0.1.15 source tag](https://github.com/palmsnipe/palm-tls/tree/v0.1.15)
+to match the release build. Set
 `PALM_TLS_ROOT` to a separate checkout of that tag if needed.
 The Palm OS SDK is provided by the user while bootstrapping the toolchain.
 
@@ -99,7 +100,7 @@ already builds and validates the installable library variants.
 
 Tags matching the version in `app.mk` create a draft GitHub release containing
 the release PRC and the checksum-verified PalmTLS Modern libraries for 68K and
-ARM devices. For example, version `0.1.4` is released by pushing tag `v0.1.4`.
+ARM devices. For example, version `0.1.5` is released by pushing tag `v0.1.5`.
 Review and publish the draft from GitHub after testing the PRCs.
 
 Because the toolchain container includes the user-supplied Palm OS SDK, the
@@ -108,11 +109,12 @@ access to the private `ghcr.io/palmsnipe/palm-toolchain-sdk` package.
 
 ## Install
 
-Download a GitHub release and install exactly one PalmTLS Modern variant
-appropriate for the device:
+CanWeather targets Palm OS 3.5 and later. The bundled PalmTLS 0.1.15 Modern
+libraries support Palm OS 4 and later on 68K and Palm OS 5 on ARM.
+Download a GitHub release and install the library for your device.
 
 ```text
-PalmTLS68K-Modern.prc  (68K devices)
+PalmTLS68K-Modern.prc  (68K Palm OS 4 devices)
 PalmTLSArm-Modern.prc  (ARM Palm OS 5 devices)
 ```
 
@@ -125,10 +127,9 @@ CanWeather.prc
 HTTP parsing is compiled directly into CanWeather, so there is no additional
 HTTP PRC to install.
 
-The app prefers TLS 1.2 and falls back to TLS 1.3 when necessary. Certificate
-verification is currently disabled because this experimental PalmTLS profile
-does not include the full modern trust stack. Do not use the application for
-sensitive information.
+CanWeather selects TLS 1.2 when the installed library supports it and TLS 1.3
+otherwise. CanWeather does not supply trust anchors or verify server
+certificates. Do not use it for sensitive information.
 
 ## Emulator testing
 

@@ -59,7 +59,6 @@ typedef struct AppState {
     Boolean radarLocalOffsetKnown;
     Boolean radarBaseMapAttempted;
     Boolean radarPrefetching;
-    Boolean radarDecodeWasPrefetching;
     Boolean radarPlaying;
     Coord formWidth;
     Coord formHeight;

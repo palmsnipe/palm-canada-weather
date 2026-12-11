@@ -252,40 +252,56 @@ static inline UInt8 PackedPixel(const UInt8 *rowP, UInt16 x)
     return (x & 1) ? rowP[x >> 1] & 0x0f : rowP[x >> 1] >> 4;
 }
 
+typedef struct RadarCanvas {
+    Coord x;
+    Coord y;
+    IndexedColorType color;
+} RadarCanvas;
+
+static void DrawRun(RadarCanvas *canvasP, const CanWeatherRadarImage *imageP,
+                    UInt16 row, UInt16 start, UInt16 end, UInt8 color)
+{
+    Coord x = canvasP->x;
+    Coord y = canvasP->y;
+    if (canvasP->color != imageP->paletteIndexes[color]) {
+        canvasP->color = imageP->paletteIndexes[color];
+        WinSetForeColor(canvasP->color);
+    }
+    if (imageP->drawScale == 2) {
+        WinDrawLine(x + start * 2, y + row * 2,
+            x + end * 2 - 1, y + row * 2);
+        WinDrawLine(x + start * 2, y + row * 2 + 1,
+            x + end * 2 - 1, y + row * 2 + 1);
+    } else if (end == start + 1)
+        WinDrawPixel(x + start, y + row);
+    else
+        WinDrawLine(x + start, y + row, x + end - 1, y + row);
+}
+
+static void DrawRowRange(RadarCanvas *canvasP,
+                         const CanWeatherRadarImage *imageP,
+                         UInt16 row, UInt16 column, UInt16 end)
+{
+    const UInt8 *rowP = ImageRow(imageP, row);
+    while (column < end) {
+        UInt8 color = PackedPixel(rowP, column);
+        UInt16 runEnd = column + 1;
+        while (runEnd < end && PackedPixel(rowP, runEnd) == color)
+            runEnd++;
+        if (!imageP->transparent || color != 0)
+            DrawRun(canvasP, imageP, row, column, runEnd, color);
+        column = runEnd;
+    }
+}
+
 void CanWeatherDrawRadarImage(const CanWeatherRadarImage *imageP,
                               Coord x, Coord y)
 {
     UInt16 row;
     IndexedColorType oldColor = WinSetForeColor(0);
-    IndexedColorType currentColor = 0;
-    for (row = 0; row < imageP->height; row++) {
-        const UInt8 *rowP = ImageRow(imageP, row);
-        UInt16 column = 0;
-        while (column < imageP->width) {
-            UInt8 color = PackedPixel(rowP, column);
-            UInt16 runEnd = column + 1;
-            while (runEnd < imageP->width && PackedPixel(rowP, runEnd) == color)
-                runEnd++;
-            if (imageP->transparent && color == 0) {
-                column = runEnd;
-                continue;
-            }
-            if (currentColor != imageP->paletteIndexes[color]) {
-                currentColor = imageP->paletteIndexes[color];
-                WinSetForeColor(currentColor);
-            }
-            if (imageP->drawScale == 2) {
-                WinDrawLine(x + column * 2, y + row * 2,
-                    x + runEnd * 2 - 1, y + row * 2);
-                WinDrawLine(x + column * 2, y + row * 2 + 1,
-                    x + runEnd * 2 - 1, y + row * 2 + 1);
-            } else if (runEnd == column + 1)
-                WinDrawPixel(x + column, y + row);
-            else
-                WinDrawLine(x + column, y + row, x + runEnd - 1, y + row);
-            column = runEnd;
-        }
-    }
+    RadarCanvas canvas = { x, y, 0 };
+    for (row = 0; row < imageP->height; row++)
+        DrawRowRange(&canvas, imageP, row, 0, imageP->width);
     WinSetForeColor(oldColor);
 }
 
@@ -332,19 +348,28 @@ Boolean CanWeatherRadarImageIsTransparent(
 }
 
 Boolean CanWeatherDrawRadarDifference(
+    const CanWeatherRadarImage *baseMapP,
     const CanWeatherRadarImage *previousP,
     const CanWeatherRadarImage *imageP, Coord x, Coord y)
 {
     UInt16 row;
     UInt16 rowBytes;
     IndexedColorType oldColor;
-    IndexedColorType currentColor = 0;
+    RadarCanvas canvas = { x, y, 0 };
     if (previousP == 0 || imageP == 0 || previousP == imageP ||
         previousP->width != imageP->width ||
         previousP->height != imageP->height ||
-        previousP->drawScale != 1 || imageP->drawScale != 1 ||
-        previousP->transparent || imageP->transparent)
+        previousP->drawScale != imageP->drawScale ||
+        previousP->transparent != imageP->transparent)
         return false;
+    if (imageP->transparent) {
+        /* Legacy frames share an opaque map. The last row of an odd-height
+           map is outside the overlay and never changes. */
+        if (imageP->drawScale != 2 || baseMapP == 0 ||
+            baseMapP->transparent || baseMapP->drawScale != 1 ||
+            baseMapP->width != imageP->width * 2 ||
+            baseMapP->height / 2 != imageP->height) return false;
+    } else if (imageP->drawScale != 1) return false;
     oldColor = WinSetForeColor(0);
     rowBytes = (imageP->width + 1) / 2;
     for (row = 0; row < imageP->height; row++) {
@@ -364,15 +389,15 @@ Boolean CanWeatherDrawRadarDifference(
                     PackedPixel(rowP, runEnd) == color &&
                     PackedPixel(previousRowP, runEnd) != color)
                     runEnd++;
-                if (currentColor != imageP->paletteIndexes[color]) {
-                    currentColor = imageP->paletteIndexes[color];
-                    WinSetForeColor(currentColor);
-                }
-                if (runEnd == column + 1)
-                    WinDrawPixel(x + column, y + row);
-                else
-                    WinDrawLine(x + column, y + row,
-                        x + runEnd - 1, y + row);
+                if (imageP->transparent && color == 0) {
+                    /* Rain cleared here. Restore the underlying pixels at
+                       full resolution without expanding the cached frame. */
+                    DrawRowRange(&canvas, baseMapP, row * 2,
+                        column * 2, runEnd * 2);
+                    DrawRowRange(&canvas, baseMapP, row * 2 + 1,
+                        column * 2, runEnd * 2);
+                } else
+                    DrawRun(&canvas, imageP, row, column, runEnd, color);
                 column = runEnd;
             }
         }
@@ -448,6 +473,11 @@ static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
     }
     if (!validHeader || jobP->compressedLength <= 6 || idatCount == 0)
         return false;
+    contextP->rowSize = 1UL + width * bytesPerPixel;
+    jobP->expectedInflatedLength = contextP->rowSize * height;
+    /* Never publish a segment count larger than the cleanup array. */
+    if (jobP->expectedInflatedLength > RADAR_MAX_INFLATED_BYTES)
+        return false;
     if (idatCount == 1)
         jobP->compressedP = (UInt8 *)singleIdatP;
     else {
@@ -468,7 +498,6 @@ static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
     contextP->width = (UInt16)width;
     contextP->height = (UInt16)height;
     contextP->bytesPerPixel = bytesPerPixel;
-    contextP->rowSize = 1UL + width * bytesPerPixel;
     contextP->colorKeysP = (UInt32 *)MemPtrNew(
         RADAR_COLOR_CACHE_SIZE * sizeof(UInt32));
     contextP->colorValuesP = (UInt8 *)MemPtrNew(RADAR_COLOR_CACHE_SIZE);
@@ -501,7 +530,6 @@ static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
             stripHeight);
         if (contextP->imageP->strips[stripIndex] == 0) return false;
     }
-    jobP->expectedInflatedLength = contextP->rowSize * height;
     if (jobP->expectedInflatedLength <= 61440UL)
         jobP->inflatedP = (UInt8 *)MemPtrNew(
             jobP->expectedInflatedLength);
@@ -511,8 +539,6 @@ static Boolean PrepareDecodeJob(CanWeatherRadarDecodeJob *jobP)
         jobP->inflateSegmentCount = (UInt16)(
             (jobP->expectedInflatedLength + RADAR_INFLATE_SEGMENT_SIZE - 1) /
             RADAR_INFLATE_SEGMENT_SIZE);
-        if (jobP->inflateSegmentCount > RADAR_MAX_INFLATE_SEGMENTS)
-            return false;
         for (segmentIndex = 0;
              segmentIndex < jobP->inflateSegmentCount; segmentIndex++) {
             UInt32 segmentLength = RADAR_INFLATE_SEGMENT_SIZE;

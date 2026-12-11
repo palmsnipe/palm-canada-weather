@@ -8,16 +8,6 @@ typedef struct Span {
     const char *end;
 } Span;
 
-static const char *Find(Span span, const char *needle)
-{
-    size_t length = strlen(needle);
-    const char *cursor;
-    if (length == 0) return span.begin;
-    for (cursor = span.begin; cursor + length <= span.end; cursor++)
-        if (memcmp(cursor, needle, length) == 0) return cursor;
-    return 0;
-}
-
 static const char *SkipSpace(const char *cursor, const char *end)
 {
     while (cursor < end && (*cursor == ' ' || *cursor == '\n' ||
@@ -25,25 +15,44 @@ static const char *SkipSpace(const char *cursor, const char *end)
     return cursor;
 }
 
+static int ValueAfterKey(Span parent, const char *key, const char **valueP)
+{
+    size_t length = strlen(key);
+    const char *cursor, *last;
+    if ((size_t)(parent.end - parent.begin) < length) return 0;
+    last = parent.end - length;
+    /* Keys are quoted literals. Avoid a 68K memcmp call for every byte
+       of the response, and don't mistake a string value for a key. */
+    for (cursor = parent.begin; cursor <= last; cursor++) {
+        const char *colon;
+        if (*cursor != '"' || cursor[1] != key[1] ||
+            memcmp(cursor, key, length) != 0) continue;
+        colon = SkipSpace(cursor + length, parent.end);
+        if (colon == parent.end || *colon != ':') continue;
+        *valueP = SkipSpace(colon + 1, parent.end);
+        return *valueP < parent.end;
+    }
+    return 0;
+}
+
 static int CompositeAt(const char *cursor, const char *end, char open,
                        char close, Span *valueP)
 {
-    int depth = 0;
-    int inString = 0;
-    int escaped = 0;
+    unsigned int depth = 1;
     cursor = SkipSpace(cursor, end);
     if (cursor == end || *cursor != open) return 0;
-    valueP->begin = cursor;
-    for (; cursor < end; cursor++) {
-        char ch = *cursor;
-        if (inString) {
-            if (escaped) escaped = 0;
-            else if (ch == '\\') escaped = 1;
-            else if (ch == '"') inString = 0;
-        } else if (ch == '"') inString = 1;
-        else if (ch == open) depth++;
+    valueP->begin = cursor++;
+    while (cursor < end) {
+        char ch = *cursor++;
+        if (ch == '"') {
+            while (cursor < end) {
+                ch = *cursor++;
+                if (ch == '"') break;
+                if (ch == '\\' && cursor < end) cursor++;
+            }
+        } else if (ch == open) depth++;
         else if (ch == close && --depth == 0) {
-            valueP->end = cursor + 1;
+            valueP->end = cursor;
             return 1;
         }
     }
@@ -53,14 +62,9 @@ static int CompositeAt(const char *cursor, const char *end, char open,
 static int CompositeAfterKey(Span parent, const char *key, char open,
                              char close, Span *valueP)
 {
-    const char *keyP = Find(parent, key);
     const char *cursor;
-    if (keyP == 0) return 0;
-    cursor = keyP + strlen(key);
-    while (cursor < parent.end && *cursor != ':') cursor++;
-    if (cursor == parent.end) return 0;
-    cursor = SkipSpace(cursor + 1, parent.end);
-    return CompositeAt(cursor, parent.end, open, close, valueP);
+    return ValueAfterKey(parent, key, &cursor) &&
+        CompositeAt(cursor, parent.end, open, close, valueP);
 }
 
 static int Object(Span parent, const char *key, Span *valueP)
@@ -71,18 +75,6 @@ static int Object(Span parent, const char *key, Span *valueP)
 static int Array(Span parent, const char *key, Span *valueP)
 {
     return CompositeAfterKey(parent, key, '[', ']', valueP);
-}
-
-static int ValueAfterKey(Span parent, const char *key, const char **valueP)
-{
-    const char *keyP = Find(parent, key);
-    const char *cursor;
-    if (keyP == 0) return 0;
-    cursor = keyP + strlen(key);
-    while (cursor < parent.end && *cursor != ':') cursor++;
-    if (cursor == parent.end) return 0;
-    *valueP = SkipSpace(cursor + 1, parent.end);
-    return *valueP < parent.end;
 }
 
 static int ReadInt(Span parent, const char *key, int scale, short *valueP)

@@ -1,15 +1,10 @@
 #include "canweather_http.h"
+#include "http_body.h"
+#include "http.h"
+#include "palm_tls.h"
 
 #define IO_CAPACITY 4096
-#define REQUEST_CAPACITY 768
 #define OPERATION_TIMEOUT_SECONDS 45
-
-typedef struct BodySink {
-    Char *bodyP;
-    UInt32 length;
-    UInt32 capacity;
-    Boolean overflow;
-} BodySink;
 
 struct CanWeatherHttpConnection {
     Char host[HTTP_HOST_CAPACITY];
@@ -39,12 +34,14 @@ enum {
 struct CanWeatherHttpJob {
     CanWeatherHttpResult *resultP;
     HttpUrl url;
-    HttpParser parser;
-    BodySink sink;
-    NetHostInfoBufType hostBuffer;
+    /* DNS lookup is finished before the response parser is initialized. */
+    union {
+        NetHostInfoBufType hostBuffer;
+        HttpParser parser;
+    };
+    UInt32 bodyCapacity;
     NetSocketAddrINType address;
     UInt8 *ioP;
-    Char *requestP;
     Char dateLine[HTTP_DATE_CAPACITY];
     UInt16 dateLineLength;
     UInt16 requestLength;
@@ -64,22 +61,16 @@ struct CanWeatherHttpJob {
     Boolean netOpen;
     Boolean tlsOpen;
     Boolean keepAlive;
-    Boolean reusedConnection;
     Boolean retriedConnection;
     CanWeatherHttpConnection **connectionPP;
 };
 
 static Int16 StoreBody(void *contextP, const UInt8 *dataP, UInt16 length)
 {
-    BodySink *sinkP = (BodySink *)contextP;
-    if (sinkP->length + length >= sinkP->capacity) {
-        sinkP->overflow = true;
-        return 1;
-    }
-    MemMove(sinkP->bodyP + sinkP->length, dataP, length);
-    sinkP->length += length;
-    sinkP->bodyP[sinkP->length] = '\0';
-    return 0;
+    CanWeatherHttpJob *jobP = contextP;
+    jobP->resultP->status = CanWeatherAppendBody(jobP->resultP,
+        jobP->bodyCapacity, jobP->parser.contentLength, dataP, length);
+    return jobP->resultP->status != canWeatherHttpOk;
 }
 
 static Boolean TimedOut(UInt32 startTicks, Int32 timeoutTicks)
@@ -260,7 +251,6 @@ static void AdoptConnection(CanWeatherHttpJob *jobP,
     jobP->netLoaded = connectionP->netLoaded;
     jobP->netOpen = connectionP->netOpen;
     jobP->tlsOpen = connectionP->tlsOpen;
-    jobP->reusedConnection = true;
     MemPtrFree(connectionP);
     *connectionPP = 0;
 }
@@ -326,23 +316,32 @@ enum {
     retryFailed
 };
 
+/* The read buffer is unused until the whole GET has been sent. Rebuild
+   the request on retry because a previous read may have overwritten it. */
+static Boolean BuildRequest(CanWeatherHttpJob *jobP)
+{
+    jobP->requestLength = HttpBuildGetRequest(&jobP->url, 0, 0,
+        jobP->keepAlive, (Char *)jobP->ioP, IO_CAPACITY);
+    return jobP->requestLength != 0;
+}
+
 static UInt16 RetryFreshConnection(CanWeatherHttpJob *jobP)
 {
     if (jobP->retriedConnection) return retryUnavailable;
     ReleaseTransport(jobP, true);
     jobP->retriedConnection = true;
-    jobP->reusedConnection = false;
     jobP->sent = 0;
-    jobP->sink.length = 0;
-    jobP->sink.overflow = false;
-    jobP->resultP->bodyP[0] = '\0';
+    CanWeatherDiscardBody(jobP->resultP);
+    if (!BuildRequest(jobP)) {
+        jobP->resultP->status = canWeatherHttpBadUrl;
+        return retryFailed;
+    }
     jobP->resultP->status = canWeatherHttpOk;
     /*
      * Keep the first-attempt diagnostics until the retry either succeeds or
      * replaces them with a terminal failure. This preserves the initiating
      * TLS/NetLib evidence when bringing up the fresh transport itself fails.
      */
-    MemSet(&jobP->parser, sizeof(jobP->parser), 0);
     return BeginFreshTransport(jobP) ? retryStarted : retryFailed;
 }
 
@@ -352,23 +351,12 @@ static UInt16 FinishJob(CanWeatherHttpJob **jobPP)
     Boolean cancel = jobP->resultP->status == canWeatherHttpCancelled;
     if (jobP->resultP->status != canWeatherHttpOk || !SaveConnection(jobP))
         ReleaseTransport(jobP, cancel);
-    if (jobP->requestP != 0) MemPtrFree(jobP->requestP);
     if (jobP->ioP != 0) MemPtrFree(jobP->ioP);
-    if (jobP->resultP->status != canWeatherHttpOk &&
-        jobP->resultP->bodyP != 0) {
-        MemPtrFree(jobP->resultP->bodyP);
-        jobP->resultP->bodyP = 0;
-        jobP->resultP->bodyLength = 0;
-    }
+    if (jobP->resultP->status != canWeatherHttpOk)
+        CanWeatherDiscardBody(jobP->resultP);
     MemPtrFree(jobP);
     *jobPP = 0;
     return canWeatherHttpFinished;
-}
-
-void CanWeatherHttpFree(CanWeatherHttpResult *resultP)
-{
-    if (resultP->bodyP != 0) MemPtrFree(resultP->bodyP);
-    MemSet(resultP, sizeof(*resultP), 0);
 }
 
 Boolean CanWeatherHttpStart(UInt16 tlsRefNum, UInt16 tlsProtocol,
@@ -402,19 +390,13 @@ Boolean CanWeatherHttpStart(UInt16 tlsRefNum, UInt16 tlsProtocol,
     if (urlTextP == 0 || bodyCapacity < 2 ||
         !HttpParseUrl(urlTextP, true, &jobP->url) ||
         !jobP->url.secure) goto failed;
-    resultP->bodyP = (Char *)MemPtrNew(bodyCapacity);
+    jobP->bodyCapacity = bodyCapacity;
     jobP->ioP = (UInt8 *)MemPtrNew(IO_CAPACITY);
-    jobP->requestP = (Char *)MemPtrNew(REQUEST_CAPACITY);
-    if (resultP->bodyP == 0 || jobP->ioP == 0 || jobP->requestP == 0) {
+    if (jobP->ioP == 0) {
         resultP->status = canWeatherHttpNoMemory;
         goto failed;
     }
-    resultP->bodyP[0] = '\0';
-    jobP->sink.bodyP = resultP->bodyP;
-    jobP->sink.capacity = bodyCapacity;
-    jobP->requestLength = HttpBuildGetRequest(&jobP->url,
-        0, 0, keepAlive, jobP->requestP, REQUEST_CAPACITY);
-    if (jobP->requestLength == 0) goto failed;
+    if (!BuildRequest(jobP)) goto failed;
     if (connectionPP != 0 && *connectionPP != 0) {
         if (ConnectionMatches(*connectionPP, &jobP->url, tlsRefNum,
                               tlsProtocol)) {
@@ -629,7 +611,7 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
             MemSet(&tlsResult, sizeof(tlsResult), 0);
             params.structSize = sizeof(params);
             params.sessionId = jobP->sessionId;
-            params.bufferP = jobP->requestP + jobP->sent;
+            params.bufferP = jobP->ioP + jobP->sent;
             params.length = jobP->requestLength - jobP->sent;
             params.timeoutTicks = jobP->stepTimeoutTicks;
             params.options = PALM_TLS_IO_COOPERATIVE;
@@ -647,7 +629,7 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
                 return FinishJob(jobPP);
             }
             if (jobP->sent == jobP->requestLength) {
-                HttpParserInit(&jobP->parser, 0, StoreBody, &jobP->sink);
+                HttpParserInit(&jobP->parser, 0, StoreBody, jobP);
                 jobP->dateLineLength = 0;
                 resultP->serverTime = 0;
                 jobP->state = jobStateRead;
@@ -697,9 +679,10 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
                 ReadHttpDate(jobP, jobP->ioP, (UInt16)tlsResult.transferred);
                 if (HttpParserFeed(&jobP->parser, jobP->ioP,
                         (UInt16)tlsResult.transferred) != httpOk) {
-                    resultP->status = jobP->sink.overflow ?
-                        canWeatherHttpTooLarge : canWeatherHttpProtocol;
-                    resultP->error = jobP->parser.parseStatus;
+                    if (jobP->parser.parseStatus != httpSinkFailed) {
+                        resultP->status = canWeatherHttpProtocol;
+                        resultP->error = jobP->parser.parseStatus;
+                    }
                     return FinishJob(jobPP);
                 }
             }
@@ -730,11 +713,10 @@ UInt16 CanWeatherHttpStep(CanWeatherHttpJob **jobPP)
         }
         case jobStateFinalize:
             resultP->httpStatus = jobP->parser.statusCode;
-            resultP->bodyLength = jobP->sink.length;
             if (jobP->parser.statusCode != 200)
                 resultP->status = canWeatherHttpProtocol;
             else
-                resultP->status = canWeatherHttpOk;
+                resultP->status = CanWeatherLockBody(resultP);
             return FinishJob(jobPP);
         default:
             resultP->status = canWeatherHttpProtocol;

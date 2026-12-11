@@ -12,8 +12,8 @@ void CanWeatherDrawRadar(const RectangleType *boundsP,
                          UInt32 frameTime, Int32 localOffsetSeconds,
                          Boolean localOffsetKnown, Boolean loading);
 Boolean CanWeatherDrawRadarTransition(const RectangleType *boundsP,
-    const Char *cityP, CanWeatherRadarImage *previousP,
-    CanWeatherRadarImage *imageP,
+    const Char *cityP, const CanWeatherRadarImage *baseMapP,
+    const CanWeatherRadarImage *previousP, const CanWeatherRadarImage *imageP,
     UInt32 frameTime, Int32 localOffsetSeconds,
     Boolean localOffsetKnown);
 

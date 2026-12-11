@@ -10,7 +10,8 @@ static void TestForecast(void)
     const char json[] =
         "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\","
         "\"coordinates\":[-75.69,45.4]},\"properties\":{"
-        "\"name\":{\"en\":\"Ottawa (Kanata - Orl\\u00e9ans)\"},"
+        "\"label\":\"name\",\"region\":{\"en\":\"Other\"},"
+        "\"name\" \t: {\"en\":\"Ottawa (Kanata - Orl\\u00e9ans)\"},"
         "\"currentConditions\":{"
         "\"iconCode\":{\"value\":44},"
         "\"relativeHumidity\":{\"value\":{\"en\":76}},"
@@ -31,7 +32,7 @@ static void TestForecast(void)
         "\"temperatures\":{\"temperature\":[{\"class\":{\"en\":\"low\"},"
         "\"value\":{\"en\":22}}]},"
         "\"abbreviatedForecast\":{\"icon\":{\"value\":39},"
-        "\"textSummary\":{\"en\":\"Chance of showers\"}}},{"
+        "\"textSummary\":{\"en\":\"Rain \\\"}]\\\" or snow \\\\\"}}},{"
         "\"period\":{\"textForecastName\":{\"en\":\"Saturday\"}},"
         "\"temperatures\":{\"temperature\":[{\"class\":{\"en\":\"high\"},"
         "\"value\":{\"en\":26}}]},"
@@ -55,6 +56,7 @@ static void TestForecast(void)
     assert(weather.alertCount == 1);
     assert(strcmp(weather.alert, "ORANGE WARNING - AIR QUALITY") == 0);
     assert(strcmp(weather.forecasts[0].name, "Tonight") == 0);
+    assert(strcmp(weather.forecasts[0].summary, "Rain \"}]\" or snow \\") == 0);
     assert(weather.forecasts[0].temperature == 22 &&
            !weather.forecasts[0].isHigh);
     assert(weather.forecasts[1].temperature == 26 &&
@@ -82,12 +84,14 @@ static void TestFile(const char *path)
 
 static void TestFailedUpdatePreservesWeather(void)
 {
+    const char truncated[] = "{\"properties\":{\"name\":\"unfinished\\";
     CanWeatherData weather;
     memset(&weather, 0, sizeof(weather));
     strcpy(weather.city, "Existing city");
     weather.temperatureTenths = 215;
     weather.forecastCount = 3;
     assert(!CanWeatherParseUpdate("{\"invalid\":true}", 16, &weather));
+    assert(!CanWeatherParseUpdate(truncated, sizeof(truncated) - 1, &weather));
     assert(strcmp(weather.city, "Existing city") == 0);
     assert(weather.temperatureTenths == 215);
     assert(weather.forecastCount == 3);

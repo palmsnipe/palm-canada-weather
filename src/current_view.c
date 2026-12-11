@@ -59,15 +59,12 @@ static UInt16 WrappedLineCount(const Char *textP, Coord maximumWidth)
 }
 
 static void DrawAlertPanel(const Char *alertP, Coord left, Coord top,
-                           Coord right, Coord maximumBottom)
+                           Coord right, Coord bottom, Coord lineHeight)
 {
     RectangleType panel;
     const Char *lineP = alertP;
-    Coord lineHeight = FntLineHeight();
     Coord lineY = top + 1;
     Coord width = right - left - 4;
-    Coord bottom = top + 2 + WrappedLineCount(alertP, width) * lineHeight;
-    if (bottom > maximumBottom) bottom = maximumBottom;
     RctSetRectangle(&panel, left, top, right - left, bottom - top);
     WinDrawRectangleFrame(simpleFrame, &panel);
     while (*lineP != '\0' && lineY + lineHeight <= bottom - 1) {
@@ -344,23 +341,17 @@ void CanWeatherDrawCurrent(const RectangleType *boundsP,
         }
     }
     if (weatherP->alertCount != 0 && weatherP->alert[0] != '\0') {
-        Coord panelLeft = x;
-        Coord panelTop = y + 96;
-        UInt16 alertLines;
-        FntSetFont(stdFont);
-        if (!roomy) {
-            /* Keep the warning clear of both lines of conditions text. */
-            panelTop = y + 62;
-            alertLines = WrappedLineCount(weatherP->alert,
-                                          right - panelLeft - 4);
-            if (panelTop + 3 + alertLines * FntLineHeight() > graphTop) {
-                showGraph = false;
-                graphTop = boundsP->topLeft.y + boundsP->extent.y - 2;
-            }
+        Coord panelTop = y + (roomy ? 96 : 62);
+        Coord lineHeight = FntLineHeight();
+        Coord panelBottom = panelTop + 2 + lineHeight *
+            (Coord)WrappedLineCount(weatherP->alert, right - x - 4);
+        if (!roomy && panelBottom + 1 > graphTop) {
+            showGraph = false;
+            graphTop = boundsP->topLeft.y + boundsP->extent.y - 2;
         }
-        DrawAlertPanel(weatherP->alert, panelLeft, panelTop, right,
-                       graphTop);
-        FntSetFont(stdFont);
+        if (panelBottom > graphTop) panelBottom = graphTop;
+        DrawAlertPanel(weatherP->alert, x, panelTop, right, panelBottom,
+                       lineHeight);
     }
     if (showGraph) DrawDailyGraph(boundsP, weatherP);
     FntSetFont(stdFont);

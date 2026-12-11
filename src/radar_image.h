@@ -32,6 +32,7 @@ CanWeatherRadarImage *CanWeatherCompositeRadarImage(
 Boolean CanWeatherRadarImageIsTransparent(
     const CanWeatherRadarImage *imageP);
 Boolean CanWeatherDrawRadarDifference(
+    const CanWeatherRadarImage *baseMapP,
     const CanWeatherRadarImage *previousP,
     const CanWeatherRadarImage *imageP, Coord x, Coord y);
 

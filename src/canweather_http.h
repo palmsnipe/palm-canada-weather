@@ -2,9 +2,6 @@
 #define CANWEATHER_HTTP_H
 
 #include <PalmOS.h>
-#define PALMOS 1
-#include "http.h"
-#include "palm_tls.h"
 
 typedef enum CanWeatherHttpStatus {
     canWeatherHttpOk = 0,
@@ -26,6 +23,7 @@ typedef struct CanWeatherHttpResult {
     UInt16 netError;
     Err error;
     UInt32 serverTime;
+    MemHandle bodyH;
     Char *bodyP;
     UInt32 bodyLength;
 } CanWeatherHttpResult;

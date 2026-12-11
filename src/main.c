@@ -332,18 +332,22 @@ static void RedrawRadarView(AppState *stateP)
     RectangleType bounds;
     CanWeatherRadarImage *imageP;
     if (stateP->view != canWeatherViewRadar) return;
-    formP = FrmGetActiveForm();
-    gadgetIndex = FrmGetObjectIndex(formP, RadarGadget);
-    FrmGetObjectBounds(formP, gadgetIndex, &bounds);
     imageP = stateP->radarFrames[stateP->radarFrame];
+    /* Keep the last complete frame, timestamp and slider together while
+       playback waits for the network. The next frame can still draw a diff. */
+    if (stateP->loading && stateP->radarPlaying && imageP == 0 &&
+        stateP->radarDisplayedImageP != 0) return;
     if (!stateP->loading && imageP != 0 &&
         stateP->radarDisplayedImageP == imageP) {
         UpdateRadarControls(stateP);
         return;
     }
+    formP = FrmGetActiveForm();
+    gadgetIndex = FrmGetObjectIndex(formP, RadarGadget);
+    FrmGetObjectBounds(formP, gadgetIndex, &bounds);
     if (!stateP->loading && imageP != 0 &&
         CanWeatherDrawRadarTransition(&bounds, stateP->weather.city,
-            stateP->radarDisplayedImageP, imageP,
+            stateP->radarBaseMapP, stateP->radarDisplayedImageP, imageP,
             stateP->radarFrameTimes[stateP->radarFrame],
             stateP->radarLocalOffsetSeconds,
             stateP->radarLocalOffsetKnown)) {
@@ -531,7 +535,6 @@ static void FinishRadarRequest(AppState *stateP)
         return;
     }
     stateP->radarDecodeKind = canWeatherRequestRadar;
-    stateP->radarDecodeWasPrefetching = wasPrefetching;
 }
 
 static void FinishBaseMapRequest(AppState *stateP)
@@ -547,12 +550,10 @@ static void FinishBaseMapRequest(AppState *stateP)
         CanWeatherBeginRadarPngDecode((const UInt8 *)resultP->bodyP,
             resultP->bodyLength, 1, &stateP->radarDecodeJobP)) {
         stateP->radarDecodeKind = canWeatherRequestBaseMap;
-        stateP->radarDecodeWasPrefetching = false;
         return;
     }
     stateP->loading = false;
     CanWeatherHttpFree(resultP);
-    RedrawRadarView(stateP);
     /* The basemap is useful context but never blocks weather radar. */
     if (stateP->view == canWeatherViewRadar)
         QueueFetch(stateP, canWeatherRequestRadar);
@@ -562,6 +563,7 @@ static void AdvanceRadarDecode(AppState *stateP)
 {
     CanWeatherRadarImage *imageP = 0;
     CanWeatherRadarImage *compositeP;
+    Boolean wasPrefetching = stateP->radarPrefetching;
     UInt16 status = CanWeatherStepRadarPngDecode(
         &stateP->radarDecodeJobP, RADAR_DECODE_ROWS_PER_STEP, &imageP);
     if (status == canWeatherRadarDecodeRunning) return;
@@ -570,13 +572,12 @@ static void AdvanceRadarDecode(AppState *stateP)
         CanWeatherHttpResult errorResult = stateP->weatherResult;
         Boolean showError = stateP->radarDecodeKind ==
             canWeatherRequestRadar &&
-            !stateP->radarDecodeWasPrefetching;
+            !wasPrefetching;
         errorResult.status = canWeatherHttpProtocol;
         errorResult.error = sysErrParamErr;
         CanWeatherHttpFree(&stateP->weatherResult);
         stateP->radarPrefetching = false;
         if (stateP->radarDecodeKind == canWeatherRequestBaseMap) {
-            RedrawRadarView(stateP);
             if (stateP->view == canWeatherViewRadar)
                 QueueFetch(stateP, canWeatherRequestRadar);
         } else if (showError) {
@@ -588,9 +589,10 @@ static void AdvanceRadarDecode(AppState *stateP)
     }
     CanWeatherHttpFree(&stateP->weatherResult);
     if (stateP->radarDecodeKind == canWeatherRequestBaseMap) {
+        stateP->radarDisplayedImageP = 0;
         CanWeatherDeleteRadarImage(stateP->radarBaseMapP);
         stateP->radarBaseMapP = imageP;
-        RedrawRadarView(stateP);
+        /* The queued radar request draws the map with the loading footer. */
         if (stateP->view == canWeatherViewRadar)
             QueueFetch(stateP, canWeatherRequestRadar);
         return;
@@ -607,7 +609,7 @@ static void AdvanceRadarDecode(AppState *stateP)
     CanWeatherDeleteRadarImage(stateP->radarFrames[stateP->radarFetchFrame]);
     stateP->radarFrames[stateP->radarFetchFrame] = imageP;
     stateP->radarPrefetching = false;
-    if (stateP->radarDecodeWasPrefetching) {
+    if (wasPrefetching) {
         StartNextRadarPrefetch(stateP);
         return;
     }
@@ -765,20 +767,27 @@ static void QueueFetch(AppState *stateP, CanWeatherRequestKind kind)
     stateP->weatherFetchEventQueued = true;
 }
 
+static Boolean RequestInProgress(const AppState *stateP)
+{
+    return stateP->weatherFetchEventQueued || stateP->weatherJobP != 0 ||
+        stateP->radarDecodeJobP != 0;
+}
+
 static void StartNextRadarPrefetch(AppState *stateP)
 {
-    UInt16 frame;
-    if (stateP->view != canWeatherViewRadar) {
+    UInt16 frame = stateP->radarFrame;
+    UInt16 remaining = RADAR_FRAME_COUNT;
+    /* Without a server timestamp all requests would return the latest
+       image, regardless of the requested frame. */
+    if (stateP->view != canWeatherViewRadar || !stateP->radarServerTimeKnown) {
         CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
         return;
     }
-    if (stateP->radarPlaying ||
-        stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0 ||
-        stateP->radarPrefetching)
-        return;
-    /* Playback wraps from the newest frame to the oldest, so warm that end
-       of the timeline first. Keep only one background request in flight. */
-    for (frame = 0; frame < RADAR_FRAME_COUNT; frame++) {
+    if (RequestInProgress(stateP)) return;
+    /* Fetch in playback order, including after a slider jump. Keep only
+       one request in flight, even while cached frames are playing. */
+    while (remaining-- != 0) {
+        if (++frame == RADAR_FRAME_COUNT) frame = 0;
         if (stateP->radarFrames[frame] == 0) {
             stateP->radarFetchFrame = frame;
             stateP->radarPrefetching = true;
@@ -792,19 +801,33 @@ static void StartNextRadarPrefetch(AppState *stateP)
 static void RequestRadarFrame(AppState *stateP, UInt16 frame,
                               Boolean refresh)
 {
+    Boolean cached;
+    if (RequestInProgress(stateP) &&
+        stateP->requestKind == canWeatherRequestWeather) {
+        stateP->radarFetchPending = true;
+        return;
+    }
     InitializeRadarTimeline(stateP);
     if (!stateP->radarServerTimeKnown) frame = RADAR_FRAME_COUNT - 1;
     if (frame >= RADAR_FRAME_COUNT) frame = RADAR_FRAME_COUNT - 1;
     stateP->radarFrame = frame;
-    if (stateP->radarPrefetching || stateP->radarDecodeJobP != 0)
+    cached = !refresh && stateP->radarFrames[frame] != 0;
+    if (!refresh && stateP->radarPrefetching &&
+        stateP->radarFetchFrame == frame) {
+        /* Play or a slider tap can catch the next frame mid-download or
+           mid-decode. Finish that work as the visible request. */
+        stateP->radarPrefetching = false;
+        stateP->loading = true;
+        RedrawRadarView(stateP);
+        return;
+    }
+    if (RequestInProgress(stateP) && !(cached && stateP->radarPrefetching))
         CancelWeatherRequest(stateP);
-    if (stateP->radarFrames[frame] != 0 && !refresh) {
+    if (cached) {
         RedrawRadarView(stateP);
         StartNextRadarPrefetch(stateP);
         return;
     }
-    if (stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0)
-        CancelWeatherRequest(stateP);
     stateP->radarFetchFrame = frame;
     if (stateP->radarBaseMapP == 0 &&
         !stateP->radarBaseMapAttempted) {
@@ -1036,13 +1059,10 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
     if (stateP->view == canWeatherViewRadar) {
         stateP->radarPlaying = false;
         stateP->radarDisplayedImageP = 0;
-        if (stateP->radarPrefetching || stateP->radarDecodeJobP != 0 ||
-            ((stateP->weatherJobP != 0 || stateP->weatherFetchEventQueued) &&
-             (stateP->requestKind == canWeatherRequestRadar ||
-              stateP->requestKind == canWeatherRequestBaseMap)))
+        if (RequestInProgress(stateP) &&
+            stateP->requestKind != canWeatherRequestWeather)
             CancelWeatherRequest(stateP);
-        else
-            CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
+        CanWeatherHttpCloseConnection(&stateP->weatherConnectionP);
     }
     RestoreTrackedOrientation(stateP);
     stateP->forecastPressedP = 0;
@@ -1072,7 +1092,7 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
     }
     if (view == canWeatherViewRadar &&
         stateP->radarFrames[stateP->radarFrame] == 0) {
-        if (stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0)
+        if (RequestInProgress(stateP))
             stateP->radarFetchPending = true;
         else if (stateP->weather.latitudeHundredths != 0 ||
                  stateP->weather.longitudeHundredths != 0)
@@ -1083,9 +1103,7 @@ static void SwitchView(AppState *stateP, CanWeatherView view)
 
 static void SetRadarPlaying(AppState *stateP, Boolean playing)
 {
-    if (playing && (stateP->radarPrefetching ||
-                    stateP->radarDecodeJobP != 0))
-        CancelWeatherRequest(stateP);
+    if (playing && !stateP->radarServerTimeKnown) return;
     stateP->radarPlaying = playing;
     stateP->radarNextFrameTick = TimGetTicks();
     RedrawRadarView(stateP);
@@ -1096,7 +1114,7 @@ static void AdvanceRadarPlayback(AppState *stateP)
 {
     UInt16 nextFrame;
     if (!stateP->radarPlaying || stateP->view != canWeatherViewRadar ||
-        stateP->weatherJobP != 0 || stateP->radarDecodeJobP != 0 ||
+        (!stateP->radarPrefetching && RequestInProgress(stateP)) ||
         (Int32)(TimGetTicks() - stateP->radarNextFrameTick) < 0)
         return;
     nextFrame = stateP->radarFrame + 1;
@@ -1335,12 +1353,16 @@ static void EventLoop(AppState *stateP)
     UInt16 error;
     Int32 waitTicks;
     do {
-        if (stateP->weatherFetchEventQueued ||
-            stateP->radarDecodeJobP != 0)
+        /* Poll input between bounded decode steps without sleeping a tick
+           per eight rows. Cached playback sleeps until the next frame. */
+        if (stateP->radarDecodeJobP != 0)
+            waitTicks = evtNoWait;
+        else if (stateP->weatherFetchEventQueued)
             waitTicks = 1;
-        else if (stateP->radarPlaying)
-            waitTicks = SysTicksPerSecond() / 4;
-        else
+        else if (stateP->radarPlaying) {
+            waitTicks = (Int32)(stateP->radarNextFrameTick - TimGetTicks());
+            if (waitTicks < 0) waitTicks = evtNoWait;
+        } else
             waitTicks = evtWaitForever;
         EvtGetEvent(&event, waitTicks);
         if (event.eType == keyDownEvent &&
